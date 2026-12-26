@@ -1,3 +1,4 @@
+const THEME_KEY = "hog_theme_v1";
 const PHOTO_KEY = "talse_runner_settle_photo_v1";
 const TABS_KEY = "tr_tabs_v2";
 const ACTIVE_TAB_KEY = "tr_active_tab_v2";
