@@ -50,6 +50,7 @@ body::before {
   background-image: linear-gradient(var(--bg-overlay), var(--bg-overlay)), url("my-bg.jpg");
   background-size: cover;
   background-position: center;
+  filter: blur(4px) brightness(0.7);
   transition: filter 0.4s ease;
 }
 
@@ -187,24 +188,16 @@ body.in-app::before {
 }
 
 .landing-wrap {
-  position: fixed;
-  inset: 0;
+  flex: 1;
   display: flex;
-  flex-direction: column;
-  align-items: center;
-  overflow-y: auto;
-  z-index: 1000;
-  background-color: rgba(15, 23, 42, 0.4);
-  backdrop-filter: blur(4px);
+  padding: 32px 0 16px;
 }
 
 .landing-content {
   margin: auto;
-  position: relative;
-  z-index: 1001;
   text-align: center;
   background-color: var(--bg-card);
-  padding: 60px 50px;
+  padding: 44px 50px;
   border-radius: var(--radius);
   border: 1px solid var(--border);
   box-shadow: 0 30px 60px rgba(0, 0, 0, 0.5);
@@ -301,53 +294,95 @@ button.btn-civil:hover {
   color: var(--muted);
 }
 
+.landing-pager {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
 .landing-tab-list {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.has-pages .landing-tab-list {
+  grid-template-rows: repeat(2, 44px);
+}
+
+.pager-arrow {
+  width: 36px;
+  height: 44px;
+  flex-shrink: 0;
+  padding: 0;
+  font-size: 22px;
+  line-height: 1;
+}
+
+.pager-numbers {
   display: flex;
   flex-wrap: wrap;
-  gap: 8px;
   justify-content: center;
-  max-height: 150px;
-  overflow-y: auto;
+  gap: 6px;
+  margin-top: 12px;
+}
+
+.pager-number {
+  min-width: 34px;
+  height: 34px;
+  padding: 0 8px;
+  border-radius: 8px;
+  font-size: 13px;
+}
+
+button.pager-number.active {
+  background-color: var(--primary);
+  border-color: var(--primary);
+  color: #fff;
+}
+
+.landing-tabs:not(.has-pages) .pager-arrow,
+.landing-tabs:not(.has-pages) .pager-numbers {
+  display: none;
 }
 
 .landing-tab {
-  max-width: 100%;
+  height: 44px;
+  padding: 0 12px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
+.landing-tab:only-child {
+  grid-column: 1 / -1;
+}
+
+.has-pages .landing-tab:only-child {
+  grid-column: auto;
+}
+
 .landing-admin-box {
-  margin-top: 28px;
-  display: flex;
-  gap: 16px;
-  justify-content: center;
-  align-items: center;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+  margin-top: 24px;
 }
 
-.admin-text-btn {
-  font-size: 14px;
-  font-weight: 700;
-  cursor: pointer;
-  padding: 12px 24px;
-  border-radius: 12px;
-  transition: var(--transition);
-  display: flex;
-  align-items: center;
-  gap: 6px;
+.admin-btn {
+  padding: 12px;
+  background-color: var(--bg-inner);
+  border: 1px dashed var(--border);
+  color: var(--muted);
+  opacity: 0.6;
+  box-shadow: none;
 }
 
-.btn-setting {
-  background-color: rgba(16, 185, 129, 0.15) !important;
-  color: #34d399 !important;
-  border: 1px solid rgba(16, 185, 129, 0.3) !important;
-}
-
-.btn-setting:hover {
-  background-color: #10b981 !important;
-  color: #fff !important;
-  transform: translateY(-2px);
-  box-shadow: 0 8px 16px rgba(16, 185, 129, 0.3) !important;
+.admin-btn:hover {
+  background-color: var(--bg-inner);
+  opacity: 0.9;
 }
 
 .btn-pinball {
@@ -920,21 +955,17 @@ input[type="file"].fileHidden {
 }
 
 .site-footer {
-  position: relative;
-  z-index: 1000;
   display: flex;
-  flex-wrap: wrap;
+  flex-direction: column;
   align-items: center;
-  justify-content: center;
-  gap: 8px 24px;
+  gap: 6px;
   margin-top: auto;
   padding: 14px 18px;
-}
-
-.footer-info {
   color: rgba(255, 255, 255, 0.6);
   font-size: 12.5px;
   font-weight: 500;
+  line-height: 1.5;
+  text-align: center;
 }
 
 .bottom-links {
@@ -943,21 +974,10 @@ input[type="file"].fileHidden {
   gap: 16px;
 }
 
-.version-tag {
-  color: var(--accent);
-  font-size: 13.5px;
-  font-weight: 800;
-  cursor: default;
-  margin-right: 6px;
-}
-
 .link-btn {
-  color: rgba(255, 255, 255, 0.6);
-  font-size: 12.5px;
-  font-weight: 600;
+  color: inherit;
   text-decoration: none;
   transition: color 0.2s ease;
-  cursor: pointer;
 }
 
 .link-btn:hover {
@@ -1016,6 +1036,16 @@ input[type="file"].fileHidden {
 .modal-body strong {
   color: var(--text);
   font-weight: 700;
+}
+
+.modal-body .set-notice {
+  margin-bottom: 12px;
+  padding: 12px 14px;
+  background: rgba(99, 102, 241, 0.12);
+  border: 1px solid rgba(99, 102, 241, 0.35);
+  border-radius: 8px;
+  font-size: 13px;
+  color: var(--text);
 }
 
 .set-table {
@@ -1532,12 +1562,16 @@ input[type="file"].fileHidden {
   .footer-info { display: none; }
 }
 @media (max-width: 520px) {
-  .landing-wrap { padding: 16px 0 48px; }
+  .landing-wrap { padding: 16px 0 8px; }
   .landing-content { padding: 28px 24px; }
   .landing-title { font-size: 26px; }
   .landing-author { margin: 12px 0 20px; }
   .landing-actions { gap: 12px; }
   .landing-btn { padding: 16px; }
+  .landing-pager { gap: 6px; }
+  .pager-arrow { width: 28px; }
+  .landing-tab-list { gap: 6px; }
+  .landing-tab { padding: 0 2px; font-size: 12px; }
   .landing-tabs { margin-top: 20px; padding-top: 16px; }
   .grid { grid-template-columns: 1fr; }
   .action-bar button { flex-basis: 40%; }
@@ -1548,5 +1582,4 @@ input[type="file"].fileHidden {
   .receipt-team-score { flex-direction: column; gap: 10px; }
   .r-vs { padding: 10px 0; }
   .profile-grid { grid-template-columns: 1fr; }
-  .landing-admin-box { flex-direction: column; }
 }
