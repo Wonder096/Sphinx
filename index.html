@@ -5,6 +5,11 @@
   <meta name="viewport" content="width=device-width,initial-scale=1" />
   <title>Hall of Glory</title>
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Jua&display=swap" />
+  <script>
+    try {
+      document.documentElement.dataset.theme = localStorage.getItem("hog_theme_v1") === "dark" ? "dark" : "light";
+    } catch {}
+  </script>
   <link rel="stylesheet" href="style.css" />
 </head>
 <body>
@@ -35,6 +40,13 @@
       <div class="landing-admin-box">
         <button id="btnLandingSettings" class="admin-btn">🔒 사이트 설정</button>
         <button id="btnLandingPinball" class="admin-btn hidden">🔒 핀볼</button>
+        <button id="themeToggle" class="theme-toggle" role="switch" aria-checked="false">
+          다크 모드
+          <span class="theme-track" aria-hidden="true">
+            <span class="theme-state">OFF</span>
+            <span class="theme-knob"></span>
+          </span>
+        </button>
       </div>
     </div>
   </div>
