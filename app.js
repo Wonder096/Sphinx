@@ -1,1526 +1,940 @@
-const THEME_KEY = "talse_runner_theme_v1";
-const PHOTO_KEY = "talse_runner_settle_photo_v1";
-const PAYLOAD_KEY = "talse_runner_settle_payload_v3";
-const TABS_KEY = "tr_tabs_v2";
-const ACTIVE_TAB_KEY = "tr_active_tab_v2";
-const STATE_PREFIX = "tr_state_v2_";
-
-const DEFAULT_SETTINGS = {
-  totalGames: 30,
-  maxPerGame: 1044,
-  goalPoints: {1:288, 2:270, 3:252, 4:234, 5:216, 6:198, 7:180, 8:162},
-  retaPoints: {1:144, 2:135, 3:126, 4:116, 5:108, 6:99, 7:90, 8:81},
-  xPoints: 0
-};
-
-let SETTINGS = JSON.parse(JSON.stringify(DEFAULT_SETTINGS));
-
-const $ = (s)=>document.querySelector(s);
-const $$ = (s)=>Array.from(document.querySelectorAll(s));
-
 let tabs = [];
 let activeTabId = null;
+let state = null;
 
-window.updateAddBtnState = function() {
-  const state = window.__state;
-  const btn = $("#addRound");
-  if(!btn) return;
-  if(!state || !isRegistered(state) || isFinished(state)) {
-    btn.disabled = true;
-    return;
-  }
-  const mapSelect = $("#mapSelect");
-  const rMapSelect = $("#randomMapSelect");
-  const inputs = $$("#scoreInputs input");
-  if(!mapSelect || inputs.length === 0) return;
-  
-  const allFilled = inputs.every(i => i.value.trim() !== "");
-  let mapSelected = mapSelect.value.trim() !== "";
-  
-  if (mapSelect.value === "랜덤") {
-    mapSelected = rMapSelect && rMapSelect.value.trim() !== "";
-  }
-  
-  btn.disabled = !(allFilled && mapSelected);
-};
+const $ = (selector) => document.querySelector(selector);
+const $$ = (selector) => Array.from(document.querySelectorAll(selector));
 
-function loadCustomSettings() {
-  const custom = localStorage.getItem("tr_custom_settings_v1");
-  if(custom) {
-    try {
-      const parsed = JSON.parse(custom);
-      SETTINGS.goalPoints = parsed.goalPoints || SETTINGS.goalPoints;
-      SETTINGS.retaPoints = parsed.retaPoints || SETTINGS.retaPoints;
-      SETTINGS.xPoints = parsed.xPoints !== undefined ? parsed.xPoints : SETTINGS.xPoints;
-    } catch(e) {}
-  }
+const show = (selector) => $(selector).classList.remove("hidden");
+const hide = (selector) => $(selector).classList.add("hidden");
+
+function safeInt(value, fallback = 0) {
+  const parsed = parseInt(value, 10);
+  return isNaN(parsed) ? fallback : parsed;
 }
 
-function saveCustomSettings(newSet) {
-  localStorage.setItem("tr_custom_settings_v1", JSON.stringify(newSet));
-  loadCustomSettings();
-  if(window.__state && window.__state.history && window.__state.history.length > 0) {
-    recalculateHistory();
-  }
+function escapeHTML(text) {
+  return String(text ?? "")
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("'", "&#039;");
 }
 
-function getModeConfig(mode) {
-  if(mode === "civil") return { rosterSize: 8, isTeam: true };
-  return { rosterSize: 4, isTeam: false };
+function nowText() {
+  const d = new Date();
+  const p = (n) => String(n).padStart(2, "0");
+  const date = [d.getFullYear(), p(d.getMonth() + 1), p(d.getDate())].join("-");
+  const time = [p(d.getHours()), p(d.getMinutes()), p(d.getSeconds())].join(":");
+  return `${date} ${time}`;
 }
 
-function getDefaultState(mode) {
-  const conf = getModeConfig(mode);
-  const players = Array(conf.rosterSize).fill("");
-  return { mode: mode || "occ", players, totals: {}, history: [] };
-}
-
-function initTabs() {
-  loadCustomSettings();
-  let savedTabs;
+async function copyText(text, successMessage) {
   try {
-    savedTabs = JSON.parse(localStorage.getItem(TABS_KEY));
-    if(!Array.isArray(savedTabs)) savedTabs = null;
-  } catch(e) { savedTabs = null; }
-
-  if (savedTabs && savedTabs.length > 0) {
-    tabs = savedTabs;
-    activeTabId = localStorage.getItem(ACTIVE_TAB_KEY);
-    if(!tabs.find(t => t.id === activeTabId)) activeTabId = null;
-
-    if (activeTabId) {
-      showApp();
-      loadCurrentTab();
-    } else {
-      renderTabs();
-      showLanding();
-    }
-  } else {
-    tabs = [];
-    activeTabId = null;
-    renderTabs();
-    showLanding();
+    await navigator.clipboard.writeText(text);
+    alert(successMessage);
+  } catch {
+    const area = document.createElement("textarea");
+    area.value = text;
+    area.className = "copy-helper";
+    document.body.appendChild(area);
+    area.select();
+    const copied = document.execCommand("copy");
+    area.remove();
+    alert(copied ? successMessage : "복사에 실패했습니다.");
   }
 }
+
+function downloadFile(href, filename) {
+  const link = document.createElement("a");
+  link.href = href;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+}
+
+function setTheme(theme) {
+  const next = theme === "light" ? "light" : "dark";
+  document.documentElement.setAttribute("data-theme", next);
+  localStorage.setItem(THEME_KEY, next);
+  $("#themeToggle").textContent = `다크모드: ${next === "dark" ? "ON" : "OFF"}`;
+}
+
+function toggleTheme() {
+  const current = document.documentElement.getAttribute("data-theme");
+  setTheme(current === "light" ? "dark" : "light");
+}
+
+function parseToken(token) {
+  const text = token.toLowerCase().replace(/\s+/g, "");
+  if (!text) throw new Error("입력이 비어 있어요");
+
+  const match = text.match(/^(\d+)(.*)$/);
+  if (!match) throw new Error("등수 숫자가 필요해요");
+
+  const rank = safeInt(match[1]);
+  if (rank < 1 || rank > 8) throw new Error("등수는 1~8만 가능해요");
+
+  const suffix = match[2];
+  return {
+    rank,
+    re: suffix.includes("ㄹ") || suffix.includes("리"),
+    x: suffix.includes("ㅊ") || suffix.includes("초"),
+  };
+}
+
+function scoreFrom({ rank, re, x }) {
+  if (x) return safeInt(SETTINGS.xPoints);
+  return safeInt((re ? SETTINGS.retaPoints : SETTINGS.goalPoints)[rank]);
+}
+
+function rankLabel({ rank, re, x }) {
+  if (x) return `${rank}등 초사`;
+  if (re) return `${rank}등 리타`;
+  return `${rank}등`;
+}
+
+const isRedSlot = (index) => index < TEAM_SIZE;
+
+function sumScores(players, scores) {
+  return players.reduce((sum, name) => sum + safeInt(scores[name]), 0);
+}
+
+function getTeamTotals(scores) {
+  return {
+    red: sumScores(state.players.slice(0, TEAM_SIZE), scores),
+    blue: sumScores(state.players.slice(TEAM_SIZE), scores),
+  };
+}
+
+function getRanking() {
+  return state.players
+    .map((name, i) => ({ name, score: safeInt(state.totals[name]), isRed: isRedSlot(i) }))
+    .sort((a, b) => b.score - a.score);
+}
+
+function recalculateHistory() {
+  const totals = Object.fromEntries(state.players.map((name) => [name, 0]));
+
+  state.history.forEach((round) => {
+    round.delta = {};
+    state.players.forEach((name, i) => {
+      const score = scoreFrom(round.parsed[i]);
+      round.delta[name] = score;
+      totals[name] += score;
+    });
+  });
+
+  state.totals = totals;
+  saveState();
+  render();
+}
+
+const getMode = () => MODES[state.mode];
+
+function createState(mode, players = Array(MODES[mode].rosterSize).fill("")) {
+  return { mode, players, totals: {}, history: [] };
+}
+
+function normalizeState(data, mode) {
+  const result = createState(mode);
+  if (Array.isArray(data?.players)) {
+    result.players = result.players.map((_, i) => String(data.players[i] ?? ""));
+  }
+  if (data?.totals && typeof data.totals === "object") result.totals = data.totals;
+  if (Array.isArray(data?.history)) result.history = data.history;
+  return result;
+}
+
+function saveState() {
+  if (activeTabId) localStorage.setItem(STATE_PREFIX + activeTabId, JSON.stringify(state));
+}
+
+function isRegistered() {
+  const names = state.players.map((name) => name.trim());
+  return names.every(Boolean) && new Set(names).size === names.length;
+}
+
+const isFinished = () => state.history.length >= SETTINGS.totalGames;
+const getRemainingGames = () => Math.max(0, SETTINGS.totalGames - state.history.length);
+
+function syncTotals() {
+  state.totals = Object.fromEntries(
+    state.players.map((name) => [name, safeInt(state.totals[name])])
+  );
+}
+
+const getActiveTab = () => tabs.find((tab) => tab.id === activeTabId);
+const getActiveTabName = () => getActiveTab()?.name || "점수판";
 
 function showLanding() {
-  const l = $("#landingView");
-  const m = $("#mainAppView");
-  if(l) l.classList.remove("hidden");
-  if(m) m.classList.add("hidden");
+  renderLandingTabs();
+  show("#landingView");
+  hide("#mainAppView");
 }
 
 function showApp() {
-  const l = $("#landingView");
-  const m = $("#mainAppView");
-  if(l) l.classList.add("hidden");
-  if(m) m.classList.remove("hidden");
+  hide("#landingView");
+  show("#mainAppView");
 }
 
-function createTab(mode) {
-  const newId = "tab_" + Date.now();
-  const title = mode === "civil" ? "내전 점수판" : "점령 점수판";
-  const newName = (tabs.length + 1) + "번째 " + title;
-  
-  tabs.push({ id: newId, name: newName, mode: mode });
-  activeTabId = newId;
-  saveTabs();
-  
-  window.__state = getDefaultState(mode);
-  saveCurrentTab();
-  
-  showApp();
-  renderTabs();
-  render();
+function initTabs() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(TABS_KEY));
+    tabs = Array.isArray(saved) ? saved : [];
+  } catch {
+    tabs = [];
+  }
+
+  activeTabId = localStorage.getItem(ACTIVE_TAB_KEY);
+  if (!getActiveTab()) activeTabId = null;
+  openActiveTab();
 }
 
 function saveTabs() {
   localStorage.setItem(TABS_KEY, JSON.stringify(tabs));
-  if(activeTabId) localStorage.setItem(ACTIVE_TAB_KEY, activeTabId);
+  if (activeTabId) localStorage.setItem(ACTIVE_TAB_KEY, activeTabId);
   else localStorage.removeItem(ACTIVE_TAB_KEY);
 }
 
-function loadCurrentTab() {
-  if(!activeTabId) return;
-  const raw = localStorage.getItem(STATE_PREFIX + activeTabId);
-  const activeTab = tabs.find(t => t.id === activeTabId);
-  const mode = activeTab ? activeTab.mode : "occ";
-  const conf = getModeConfig(mode);
-  
-  if (raw) {
-    try {
-      const d = JSON.parse(raw);
-      const out = getDefaultState(mode);
-      if(Array.isArray(d.players)) out.players = d.players.map(x=>String(x ?? "")).slice(0, conf.rosterSize);
-      while(out.players.length < conf.rosterSize) out.players.push("");
-      if(typeof d.totals === "object" && d.totals) out.totals = d.totals;
-      if(Array.isArray(d.history)) out.history = d.history;
-      window.__state = out;
-    } catch {
-      window.__state = getDefaultState(mode);
-    }
-  } else {
-    window.__state = getDefaultState(mode);
-  }
-  
+function openActiveTab() {
+  renderTabs();
+  if (!activeTabId) return showLanding();
+
+  let saved = null;
+  try {
+    saved = JSON.parse(localStorage.getItem(STATE_PREFIX + activeTabId));
+  } catch {}
+  state = normalizeState(saved, getActiveTab().mode || "occ");
+  showApp();
+  render();
+}
+
+function selectTab(id) {
+  activeTabId = id;
+  saveTabs();
+  openActiveTab();
+}
+
+function createTab(mode, players) {
+  const id = `tab_${Date.now()}`;
+  tabs.push({ id, name: `${tabs.length + 1}번째 ${MODES[mode].tabTitle}`, mode });
+  activeTabId = id;
+  saveTabs();
+
+  state = createState(mode, players);
+  saveState();
+
+  showApp();
   renderTabs();
   render();
 }
 
-function saveCurrentTab() {
-  if(activeTabId) localStorage.setItem(STATE_PREFIX + activeTabId, JSON.stringify(window.__state));
+function renameTab(tab) {
+  const name = prompt("새로운 점수판 이름을 입력해주세요:", tab.name)?.trim();
+  if (!name) return;
+  tab.name = name;
+  saveTabs();
+  renderTabs();
 }
 
-function save(state) {
-  window.__state = state;
-  saveCurrentTab();
+function deleteTab(tab) {
+  if (!confirm(`'${tab.name}' 탭을 정말 삭제하시겠습니까?\n삭제된 데이터는 복구할 수 없습니다.`)) return;
+
+  localStorage.removeItem(STATE_PREFIX + tab.id);
+  tabs = tabs.filter((t) => t.id !== tab.id);
+  selectTab(activeTabId === tab.id ? tabs[0]?.id ?? null : activeTabId);
+}
+
+function createElement(tag, className, text = "") {
+  const el = document.createElement(tag);
+  el.className = className;
+  el.textContent = text;
+  return el;
+}
+
+function createTabElement(tab) {
+  const el = createElement("div", `tab ${tab.id === activeTabId ? "active" : ""}`);
+
+  const name = createElement("span", "tab-name", tab.name);
+  name.title = "더블클릭하여 이름 변경";
+  name.onclick = () => { if (tab.id !== activeTabId) selectTab(tab.id); };
+  name.ondblclick = () => renameTab(tab);
+
+  const close = createElement("button", "tab-close", "×");
+  close.onclick = () => deleteTab(tab);
+
+  el.append(name, close);
+  return el;
+}
+
+function renderLandingTabs() {
+  const buttons = tabs.map((tab) => {
+    const button = createElement("button", "ghost landing-tab", tab.name);
+    button.onclick = () => selectTab(tab.id);
+    return button;
+  });
+  $("#landingTabList").replaceChildren(...buttons);
+  $("#landingTabs").classList.toggle("hidden", !tabs.length);
 }
 
 function renderTabs() {
-  const container = $("#tabsContainer");
-  if(!container) return;
-  container.innerHTML = "";
-  
-  const homeBtn = document.createElement("button");
-  homeBtn.className = "tab-home";
-  homeBtn.innerHTML = "🏠 처음으로";
-  homeBtn.onclick = showLanding;
-  container.appendChild(homeBtn);
+  const home = createElement("button", "tab-home", "🏠 처음으로");
+  home.onclick = showLanding;
 
-  tabs.forEach(tab => {
-    const div = document.createElement("div");
-    div.className = `tab ${tab.id === activeTabId ? "active" : ""}`;
-    
-    const nameSpan = document.createElement("span");
-    nameSpan.className = "tab-name";
-    nameSpan.textContent = tab.name;
-    nameSpan.title = "더블클릭하여 이름 변경";
-    
-    nameSpan.onclick = () => {
-      if(tab.id !== activeTabId) {
-        activeTabId = tab.id;
-        saveTabs();
-        showApp();
-        loadCurrentTab();
-      }
-    };
-    
-    nameSpan.ondblclick = () => {
-      const newName = prompt("새로운 점수판 이름을 입력해주세요:", tab.name);
-      if (newName && newName.trim()) {
-        tab.name = newName.trim();
-        saveTabs();
-        renderTabs();
-      }
-    };
-    
-    const closeBtn = document.createElement("button");
-    closeBtn.className = "tab-close";
-    closeBtn.innerHTML = "×";
-    closeBtn.onclick = (e) => {
-      e.stopPropagation();
-      if (confirm(`'${tab.name}' 탭을 정말 삭제하시겠습니까?\n삭제된 데이터는 복구할 수 없습니다.`)) {
-        localStorage.removeItem(STATE_PREFIX + tab.id);
-        tabs = tabs.filter(t => t.id !== tab.id);
-        if (activeTabId === tab.id) activeTabId = tabs.length > 0 ? tabs[0].id : null;
-        saveTabs();
-        if(activeTabId) { showApp(); loadCurrentTab(); } 
-        else { renderTabs(); showLanding(); }
-      }
-    };
-    
-    div.appendChild(nameSpan);
-    div.appendChild(closeBtn);
-    container.appendChild(div);
+  const add = createElement("button", "tab-add", "➕ 추가");
+  add.onclick = () => selectTab(null);
+
+  $("#tabsContainer").replaceChildren(home, ...tabs.map(createTabElement), add);
+}
+
+function registerPlayers() {
+  const names = $$("#playerInputs input").map((input) => input.value.trim());
+
+  if (names.some((name) => !name)) return alert("닉네임을 모두 입력해주세요.");
+  if (new Set(names).size !== names.length) {
+    return alert("중복된 닉네임이 있습니다. 다르게 설정해주세요.");
+  }
+
+  const oldNames = state.players;
+  const renameKeys = (scores) =>
+    Object.fromEntries(names.map((name, i) => [name, safeInt(scores?.[oldNames[i]])]));
+
+  state.totals = renameKeys(state.totals);
+  state.history = state.history.map((round) => ({ ...round, delta: renameKeys(round.delta) }));
+  state.players = names;
+  saveState();
+  render();
+}
+
+function editPlayers() {
+  show("#registerCard");
+  hide("#mainBoard");
+  hide("#editPlayers");
+  $("#playerInputs input").focus();
+}
+
+function getSelectedMap() {
+  const map = $("#mapSelect").value;
+  if (map !== RANDOM_MAP) return map;
+
+  const randomMap = $("#randomMapSelect").value;
+  return randomMap && `${RANDOM_MAP} - ${randomMap}`;
+}
+
+function onMapChange() {
+  const isRandom = $("#mapSelect").value === RANDOM_MAP;
+  $("#randomMapSelect").classList.toggle("hidden", !isRandom);
+  if (!isRandom) $("#randomMapSelect").value = "";
+  updateAddButton();
+}
+
+function updateAddButton() {
+  const allFilled = $$("#scoreInputs input").every((input) => input.value.trim());
+  $("#addRound").disabled = !isRegistered() || isFinished() || !allFilled || !getSelectedMap();
+}
+
+function clearScoreInputs() {
+  const inputs = $$("#scoreInputs input");
+  inputs.forEach((input) => { input.value = ""; });
+  inputs[0]?.focus();
+  updateAddButton();
+}
+
+function findDuplicateRanks(parsed) {
+  const namesByRank = {};
+  parsed.forEach(({ rank }, i) => {
+    (namesByRank[rank] ??= []).push(state.players[i]);
   });
-  
-  const addBtn = document.createElement("button");
-  addBtn.className = "tab-add";
-  addBtn.textContent = "➕ 추가";
-  addBtn.onclick = () => {
-    activeTabId = null;
-    saveTabs();
-    renderTabs();
-    showLanding();
-  };
-  container.appendChild(addBtn);
+  return Object.entries(namesByRank)
+    .filter(([, names]) => names.length > 1)
+    .map(([rank, names]) => `${rank}등: ${names.join(", ")}`)
+    .join("\n");
 }
 
-function safeInt(v, d=0){
-  const parsed = parseInt(v, 10);
-  return isNaN(parsed) ? d : parsed;
-}
+function addRound() {
+  const tokens = $$("#scoreInputs input").map((input) => input.value.trim());
 
-function nowISO(){
-  const d = new Date();
-  const p = (n)=>String(n).padStart(2,"0");
-  return `${d.getFullYear()}-${p(d.getMonth()+1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
-}
-
-function setTheme(theme){
-  const t = theme === "light" ? "light" : "dark";
-  document.documentElement.setAttribute("data-theme", t);
-  localStorage.setItem(THEME_KEY, t);
-}
-
-function initTheme(){
-  const saved = localStorage.getItem(THEME_KEY);
-  setTheme(saved || "dark");
-}
-
-function normalizeNames(state){
-  const conf = getModeConfig(state.mode);
-  return state.players.map(x=>String(x||"").trim()).slice(0, conf.rosterSize);
-}
-
-function isRegistered(state){
-  const names = normalizeNames(state);
-  const conf = getModeConfig(state.mode);
-  return names.length === conf.rosterSize && names.every(Boolean) && new Set(names).size === names.length;
-}
-
-function ensureTotals(state){
-  const names = normalizeNames(state);
-  const t = {};
-  for(const n of names){
-    if(!n) continue;
-    t[n] = safeInt(state.totals?.[n], 0);
+  let parsed;
+  try {
+    parsed = tokens.map(parseToken);
+  } catch (e) {
+    return alert(`입력값을 확인해주세요: ${e.message}`);
   }
-  state.totals = t;
-}
 
-function parseToken(token) {
-  const t = String(token || "").trim().toLowerCase().replace(/\s+/g, "");
-  if (!t) throw new Error("입력이 비어 있어요");
-  const m = t.match(/^(\d+)(.*)$/);
-  if (!m) throw new Error("등수 숫자가 필요해요");
-  const rank = typeof safeInt === "function" ? safeInt(m[1], 0) : parseInt(m[1], 10) || 0;
-  if (rank < 1 || rank > 8) throw new Error("등수는 1~8만 가능해요");
-  const rest = m[2] || "";
-  const re = rest.includes("ㄹ") || rest.includes("리") || rest.includes("리타");
-  const x = rest.includes("ㅊ") || rest.includes("초") || rest.includes("초사");
-  return { rank, re, x };
-}
+  const duplicates = findDuplicateRanks(parsed);
+  if (duplicates) return alert(`등수가 중복되었습니다!\n${duplicates}`);
 
-function scoreFrom(p){
-  if(p.x) return safeInt(SETTINGS.xPoints, 0);
-  if(p.re) return safeInt(SETTINGS.retaPoints[p.rank], 0);
-  return safeInt(SETTINGS.goalPoints[p.rank], 0);
-}
-
-function fmtSignedPretty(n){
-  if(n === 0) return "±0점";
-  return (n > 0 ? `+${n}점` : `${n}점`);
-}
-
-function isFinished(state){
-  return (state.history?.length || 0) >= SETTINGS.totalGames;
-}
-
-function escapeHTML(s){
-  return String(s ?? "").replaceAll("&","&amp;").replaceAll("<","&lt;").replaceAll(">","&gt;").replaceAll('"',"&quot;").replaceAll("'","&#039;");
-}
-
-function computePerPlayerStats(state) {
-  const stats = {};
-  state.players.forEach(p => {
-    if(!p) return;
-    stats[p] = { avgRank: 0, bestRank: 8, bestCount: 0, goalCount: 0, reCount: 0, xCount: 0, matches: [] };
+  const delta = {};
+  state.players.forEach((name, i) => {
+    delta[name] = scoreFrom(parsed[i]);
+    state.totals[name] = safeInt(state.totals[name]) + delta[name];
   });
+  state.history.push({ ts: nowText(), map: getSelectedMap(), tokens, parsed, delta });
+  saveState();
 
-  state.history.forEach((h, idx) => {
-    state.players.forEach((p, pIdx) => {
-      if(!p || !stats[p]) return;
-      const parsed = h.parsed[pIdx];
-      const st = stats[p];
-      
-      st.matches.push({ matchNum: idx + 1, map: h.map, rank: parsed.rank, re: parsed.re, x: parsed.x });
-      
-      if(parsed.x) st.xCount++;
-      else if(parsed.re) st.reCount++;
-      else st.goalCount++;
+  $("#mapSelect").value = "";
+  onMapChange();
+  render();
+}
 
-      if(parsed.rank < st.bestRank) {
-        st.bestRank = parsed.rank;
-        st.bestCount = 1;
-      } else if(parsed.rank === st.bestRank) {
-        st.bestCount++;
-      }
-    });
+function undoRound() {
+  if (!state.history.length) return alert("되돌릴 기록이 없습니다.");
+  if (!confirm("마지막 1판의 기록을 삭제하시겠습니까?")) return;
+
+  const { delta } = state.history.pop();
+  state.players.forEach((name) => {
+    state.totals[name] = safeInt(state.totals[name]) - safeInt(delta?.[name]);
   });
-
-  for(const p in stats) {
-    const st = stats[p];
-    const validRanks = st.matches.filter(m => !m.x && !m.re).map(m => m.rank);
-    st.avgRank = validRanks.length > 0 ? (validRanks.reduce((a,b)=>a+b, 0) / validRanks.length).toFixed(1) : "-";
-  }
-  return stats;
+  saveState();
+  render();
 }
 
-window.showPlayerProfile = function(name) {
-  const state = window.__state;
-  const perStats = computePerPlayerStats(state);
-  const st = perStats[name];
-  if(!st) return;
-
-  const score = safeInt(state.totals[name], 0);
-  const names = normalizeNames(state);
-  const isMvp = names.reduce((max, n) => Math.max(max, safeInt(state.totals[n], 0)), 0) === score;
-  
-  const recent30 = st.matches.slice(-30);
-  let recentHTML = "";
-  if(recent30.length === 0){
-    recentHTML = `<div style="color:var(--muted); font-size:13px;">기록 없음</div>`;
-  } else {
-    recentHTML = `<ul class="profile-match-list">` + recent30.map(m => {
-      let rankStr = `${m.rank}등`;
-      if (m.x) rankStr = `${m.rank}등 초사`;
-      else if (m.re) rankStr = `${m.rank}등 리타`;
-      return `<li>${m.matchNum}번째 판 - (${m.map}) - ${rankStr}</li>`;
-    }).reverse().join("") + `</ul>`;
-  }
-
-  const html = `
-    <div class="profile-header">
-      <h2 class="profile-name">${escapeHTML(name)} ${isMvp ? '<span class="mvp-badge">👑 MVP</span>' : ''}</h2>
-    </div>
-    <div class="profile-grid">
-      <div class="profile-box">
-        <div class="profile-t">총 획득 점수</div>
-        <div class="profile-v" style="color:#a5b4fc;">${score}점</div>
-      </div>
-      <div class="profile-box">
-        <div class="profile-t">평균 순위</div>
-        <div class="profile-v">${st.avgRank}등</div>
-      </div>
-      <div class="profile-box">
-        <div class="profile-t">1등 횟수</div>
-        <div class="profile-v">${st.bestRank === 1 ? st.bestCount : 0}회</div>
-      </div>
-      <div class="profile-box">
-        <div class="profile-t">완주 / 리타 / 초사</div>
-        <div class="profile-v">${st.goalCount} / <span style="color:var(--danger)">${st.reCount}</span> / ${st.xCount}</div>
-      </div>
-    </div>
-    <div class="profile-recent">
-      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px;">
-        <div class="profile-t" style="margin:0;">최근 경기 폼 (최대 30판)</div>
-        <button class="ghost" style="padding:4px 10px; font-size:12px;" onclick="window.copyPlayerProfile('${escapeHTML(name)}')">📋 전체 복사</button>
-      </div>
-      ${recentHTML}
-    </div>
-  `;
-
-  $("#profileContent").innerHTML = html;
-  $("#profileModal").classList.remove("hidden");
-};
-
-window.copyPlayerProfile = function(name) {
-  const state = window.__state;
-  const perStats = computePerPlayerStats(state);
-  const st = perStats[name];
-  if(!st) return;
-
-  const recent30 = st.matches.slice(-30);
-  if(recent30.length === 0) {
-    alert("복사할 기록이 없습니다.");
-    return;
-  }
-
-  let txt = `[ ${name} 님의 최근 경기 폼 ]\n\n`;
-  txt += `■ 경기 기록\n`;
-  
-  recent30.forEach(m => {
-    let rankStr = `${m.rank}등`;
-    if (m.x) rankStr = `${m.rank}등 초사`;
-    else if (m.re) rankStr = `${m.rank}등 리타`;
-    txt += `${m.matchNum}번째 판 - (${m.map}) - ${rankStr}\n`;
-  });
-
-  const mapStats = {};
-  recent30.forEach(m => {
-    if(!mapStats[m.map]) {
-      mapStats[m.map] = { 1:0, 2:0, 3:0, 4:0, 5:0, 6:0, 7:0, 8:0, re:0, x:0 };
-    }
-    if(m.x) mapStats[m.map].x++;
-    else if(m.re) mapStats[m.map].re++;
-    else mapStats[m.map][m.rank]++;
-  });
-
-  txt += `\n■ 맵별 등수 통계\n`;
-  for(const map in mapStats) {
-    txt += `[${map}] `;
-    const stats = mapStats[map];
-    const parts = [];
-    for(let i=1; i<=8; i++) {
-      if(stats[i] > 0) parts.push(`${i}등 : ${stats[i]}번`);
-    }
-    if(stats.re > 0) parts.push(`리타 : ${stats.re}번`);
-    if(stats.x > 0) parts.push(`초사 : ${stats.x}번`);
-    
-    txt += parts.join(", ") + "\n";
-  }
-
-  if (!navigator.clipboard) {
-    fallbackCopyTextToClipboard(txt.trim());
-    return;
-  }
-  navigator.clipboard.writeText(txt.trim()).then(() => {
-    alert("프로필 기록이 복사되었습니다!");
-  }).catch(() => fallbackCopyTextToClipboard(txt.trim()));
-};
-
-function buildBoard(state){
-  ensureTotals(state);
-  const conf = getModeConfig(state.mode);
-  const games = state.history.length;
-  const remain = Math.max(0, SETTINGS.totalGames - games);
-  const names = normalizeNames(state).filter(Boolean);
-
-  let kpi = "";
-  if(conf.isTeam) {
-    let redTotal = 0, blueTotal = 0;
-    for(let i=0; i<4; i++) redTotal += safeInt(state.totals[names[i]], 0);
-    for(let i=4; i<8; i++) blueTotal += safeInt(state.totals[names[i]], 0);
-    
-    kpi = `
-      <div class="kpi team-kpi">
-        <div class="box red-box">
-          <div class="t">레드팀 점수</div>
-          <div class="v"><span class="v-main">${redTotal}점</span></div>
-        </div>
-        <div class="box vs-box">
-          <div class="t">남은 판 수</div>
-          <div class="v"><span class="v-main">${remain}판</span></div>
-        </div>
-        <div class="box blue-box">
-          <div class="t">블루팀 점수</div>
-          <div class="v"><span class="v-main">${blueTotal}점</span></div>
-        </div>
-      </div>
-    `;
-  } else {
-    const currentTotal = Object.values(state.totals).reduce((a,b)=>a+safeInt(b,0),0);
-    const maxTotal = SETTINGS.maxPerGame * SETTINGS.totalGames;
-    const maxPossibleFinal = currentTotal + (remain * SETTINGS.maxPerGame);
-    const diff = maxPossibleFinal - maxTotal;
-    
-    kpi = `
-      <div class="kpi">
-        <div class="box">
-          <div class="t">현재 점령 점수</div>
-          <div class="v"><span class="v-main">${currentTotal}점</span></div>
-        </div>
-        <div class="box">
-          <div class="t">남은 판 수</div>
-          <div class="v"><span class="v-main">${remain}판</span></div>
-        </div>
-        <div class="box">
-          <div class="t">최대 가능 점수</div>
-          <div class="v">
-            <span class="v-main">${maxPossibleFinal}점</span>
-            <span class="diff">(${fmtSignedPretty(diff)})</span>
-          </div>
-        </div>
-      </div>
-    `;
-  }
-
-  const rows = names.map((n, idx)=>({name: n, score: safeInt(state.totals[n],0), isRed: idx<4})).sort((a,b)=>b.score-a.score);
-  
-  const table = `
-    <table class="table">
-      <thead><tr><th>순위</th><th>이름</th><th>점수</th></tr></thead>
-      <tbody>
-        ${rows.map((r,i)=>`
-          <tr class="${conf.isTeam ? (r.isRed ? 'row-red' : 'row-blue') : ''}">
-            <td>${i+1}</td>
-            <td><span class="player-link" onclick="showPlayerProfile('${escapeHTML(r.name)}')">${escapeHTML(r.name)}</span></td>
-            <td class="score-cell">${r.score}</td>
-          </tr>
-        `).join("")}
-      </tbody>
-    </table>
-  `;
-
-  return kpi + table;
+function deleteRound(index) {
+  if (!confirm(`${index + 1}판 기록을 삭제하시겠습니까?`)) return;
+  state.history.splice(index, 1);
+  recalculateHistory();
 }
 
-function clearScoreInputs(){
-  $$("#scoreInputs input").forEach(i=>{ i.value = ""; });
-  const first = $("#scoreInputs input");
-  if(first) first.focus();
-  if(window.updateAddBtnState) window.updateAddBtnState();
+function resetAll() {
+  if (!confirm("현재 점수판의 모든 데이터를 초기화하시겠습니까?")) return;
+  state = createState(state.mode);
+  saveState();
+  render();
 }
 
-function applyFinishedLock(){
-  const done = isFinished(window.__state);
-  $$("#scoreInputs input").forEach(i=>{ i.disabled = done; });
-  $("#clearInputs").disabled = done;
-  if($("#mapSelect")) $("#mapSelect").disabled = done;
-  if($("#randomMapSelect")) $("#randomMapSelect").disabled = done;
-}
+function render() {
+  if (!activeTabId) return;
+  const registered = isRegistered();
 
-function renderPlayerInputFields(wrapId, state, isScore = false) {
-  const wrap = $(wrapId);
-  wrap.innerHTML = "";
-  const conf = getModeConfig(state.mode);
-  const names = normalizeNames(state);
-  
-  if (conf.isTeam) {
-    wrap.className = "grid-team";
-    const redGroup = document.createElement("div"); redGroup.className = "team-group team-red";
-    const blueGroup = document.createElement("div"); blueGroup.className = "team-group team-blue";
-    
-    const redTitle = document.createElement("div"); redTitle.className = "team-title"; redTitle.textContent = "레드팀";
-    const blueTitle = document.createElement("div"); blueTitle.className = "team-title"; blueTitle.textContent = "블루팀";
-    redGroup.appendChild(redTitle);
-    blueGroup.appendChild(blueTitle);
-
-    for(let i=0; i<8; i++) {
-      const g = document.createElement("div");
-      g.className = "input-wrap";
-      
-      if(isScore) {
-        const lab = document.createElement("div");
-        lab.className = "label big-label";
-        lab.textContent = names[i] || (i<4 ? `레드 ${i+1}` : `블루 ${i-3}`);
-        g.appendChild(lab);
-      }
-      
-      const inp = document.createElement("input");
-      if(!isScore) {
-        inp.placeholder = i<4 ? `레드 ${i+1} 닉네임` : `블루 ${i-3} 닉네임`;
-        inp.value = state.players[i] || "";
-      } else {
-        inp.addEventListener("input", window.updateAddBtnState);
-        inp.addEventListener("keydown",(e)=>{
-          if(e.key === "Enter"){
-            e.preventDefault();
-            const list = $$("#scoreInputs input");
-            if(i < list.length - 1) list[i+1].focus();
-            else if(!$("#addRound").disabled) addRound();
-          }
-          if(e.key === "Escape"){
-            e.preventDefault();
-            clearScoreInputs();
-          }
-        });
-      }
-      g.appendChild(inp);
-      
-      if(i<4) redGroup.appendChild(g);
-      else blueGroup.appendChild(g);
-    }
-    wrap.appendChild(redGroup);
-    wrap.appendChild(blueGroup);
-  } else {
-    wrap.className = "grid";
-    for(let i=0; i<4; i++){
-      const g = document.createElement("div");
-      g.className = "input-wrap";
-      
-      if(isScore) {
-        const lab = document.createElement("div");
-        lab.className = "label big-label";
-        lab.textContent = names[i] || `첫번째 선수`;
-        g.appendChild(lab);
-      }
-      
-      const inp = document.createElement("input");
-      if(!isScore) {
-        inp.placeholder = `${["첫번째","두번째","세번째","네번째"][i]} 닉네임`;
-        inp.value = state.players[i] || "";
-      } else {
-        inp.addEventListener("input", window.updateAddBtnState);
-        inp.addEventListener("keydown",(e)=>{
-          if(e.key === "Enter"){
-            e.preventDefault();
-            const list = $$("#scoreInputs input");
-            if(i < list.length - 1) list[i+1].focus();
-            else if(!$("#addRound").disabled) addRound();
-          }
-          if(e.key === "Escape"){
-            e.preventDefault();
-            clearScoreInputs();
-          }
-        });
-      }
-      g.appendChild(inp);
-      wrap.appendChild(g);
-    }
-  }
-}
-
-function render(){
-  if(!activeTabId) return;
-  const state = window.__state;
-  const conf = getModeConfig(state.mode);
-  
-  $("#registerHint").textContent = conf.isTeam ? "레드팀 4명, 블루팀 4명 · 닉네임 중복 불가" : "인원 4명 고정 · 닉네임 중복 불가";
-  
-  renderPlayerInputFields("#playerInputs", state, false);
-  
-  const registered = isRegistered(state);
+  $("#registerHint").textContent = getMode().registerHint;
   $("#registerCard").classList.toggle("hidden", registered);
   $("#mainBoard").classList.toggle("hidden", !registered);
   $("#editPlayers").classList.toggle("hidden", !registered);
 
-  renderPlayerInputFields("#scoreInputs", state, true);
+  renderInputs($("#playerInputs"), createPlayerInput);
+  renderInputs($("#scoreInputs"), createScoreInput);
+  if (!registered) return;
 
-  if(registered){
-    ensureTotals(state);
-    const games = state.history.length;
-    const remain = Math.max(0, SETTINGS.totalGames - games);
-    
-    const playStatus = $("#playStatus");
-    if(playStatus) {
-        playStatus.textContent = isFinished(state) ? "30판 완료했어요 🎉" : `진행: ${games}판 · 남은 판 ${remain}판`;
-        playStatus.className = isFinished(state) ? "pill success-pill" : "pill";
-    }
-    
-    $("#board").innerHTML = buildBoard(state);
-    
-    const logEl = $("#gameLog");
-    if(logEl) {
-        if(state.history.length > 0) {
-            const logs = state.history.map((h, idx) => {
-              let vsText = "";
-              const mapName = h.map || "맵 미지정";
-              if (conf.isTeam) {
-                let rSum = 0, bSum = 0;
-                for(let i=0; i<4; i++) rSum += safeInt(h.delta[state.players[i]], 0);
-                for(let i=4; i<8; i++) bSum += safeInt(h.delta[state.players[i]], 0);
-                vsText = `<div class="log-vs"><span class="log-red">🔴 ${rSum}</span> <span style="color:var(--muted);margin:0 4px;">vs</span> <span class="log-blue">🔵 ${bSum}</span></div>`;
-              }
+  syncTotals();
+  $("#board").innerHTML = buildKpiHTML() + buildRankingHTML();
+  $("#gameLog").innerHTML = buildLogHTML();
+  renderStatus();
+  updateAddButton();
+}
 
-              const linesData = state.players.map((p, pIdx) => {
-                const parsed = h.parsed[pIdx];
-                return { p, pIdx, rank: parsed.rank, re: parsed.re, x: parsed.x, delta: h.delta[p] };
-              });
+function renderStatus() {
+  const finished = isFinished();
+  const hasHistory = state.history.length > 0;
 
-              linesData.sort((a, b) => a.rank - b.rank);
+  $("#playStatus").className = finished ? "pill success-pill" : "pill";
+  $("#playStatus").textContent = finished
+    ? `${SETTINGS.totalGames}판 완료했어요 🎉`
+    : `진행: ${state.history.length}판 · 남은 판 ${getRemainingGames()}판`;
 
-              const lines = linesData.map(obj => {
-                let rankStr = `${obj.rank}등`;
-                let failMark = "";
-                if(obj.re) { rankStr = `${obj.rank}등 리타`; failMark = ` <span style="font-size:12px; margin-left:4px;">❌</span>`; }
-                else if(obj.x) { rankStr = `${obj.rank}등 초사`; failMark = ` <span style="font-size:12px; margin-left:4px;">❌</span>`; }
-                const c = conf.isTeam ? (obj.pIdx < 4 ? "log-red" : "log-blue") : "";
-                return `<span class="${c}">${obj.p} ㅣ ${rankStr} ㅣ ${obj.delta}점${failMark}</span>`;
-              }).join("<br>");
+  $$("#scoreInputs input, #clearInputs, #mapSelect, #randomMapSelect").forEach((el) => {
+    el.disabled = finished;
+  });
 
-              return `
-              <div class="log-entry">
-                <div class="log-head">
-                  <div class="log-title-group">
-                    <div class="log-badge">${idx + 1}판 [ ${mapName} ]</div>
-                    ${vsText}
-                  </div>
-                  <button class="del-btn" onclick="deleteRound(${idx})">삭제</button>
-                </div>
-                <div class="log-body">${lines}</div>
-              </div>`;
-            }).reverse().join("");
-            logEl.innerHTML = logs;
-        } else {
-            logEl.innerHTML = `<div class="empty-log">아직 기록이 없습니다.</div>`;
-        }
-    }
+  $("#settle").classList.toggle("primary", hasHistory);
+  $("#settle").classList.toggle("ghost", !hasHistory);
+}
 
-    applyFinishedLock();
-    if(window.updateAddBtnState) window.updateAddBtnState();
-    
-    const settleBtn = $("#settle");     if(settleBtn){       if(state.history.length > 0){         settleBtn.classList.add("primary","settleReady");         settleBtn.classList.remove("ghost");       }else{         settleBtn.classList.remove("primary","settleReady");         if(!settleBtn.classList.contains("ghost")) settleBtn.classList.add("ghost");       }     }   } }  function registerPlayers(){   const state = window.__state;   const conf = getModeConfig(state.mode);   const inputs = $$("#playerInputs input");
-  const names = inputs.map(i=>i.value.trim()).slice(0, conf.rosterSize);
+function createPlayerInput(index) {
+  const wrap = createElement("div", "input-wrap");
+  const input = document.createElement("input");
+  input.placeholder = `${getMode().slots[index]} 닉네임`;
+  input.value = state.players[index];
+  wrap.append(input);
+  return wrap;
+}
 
-  if(names.some(n=>!n)) return alert("닉네임을 모두 입력해주세요.");
-  if(new Set(names).size !== names.length) return alert("중복된 닉네임이 있습니다. 다르게 설정해주세요.");
+function createScoreInput(index) {
+  const wrap = createElement("div", "input-wrap");
+  const label = createElement("div", "label big-label", state.players[index] || getMode().slots[index]);
+  const input = document.createElement("input");
+  input.oninput = updateAddButton;
+  input.onkeydown = (e) => onScoreKeydown(e, index);
+  wrap.append(label, input);
+  return wrap;
+}
 
-  const hasProgress = (state.history || []).length > 0;
-  if(!hasProgress){
-    state.players = names;
-    state.totals = Object.fromEntries(names.map(n=>[n,0]));
-    state.history = [];
-    save(state);
-    render();
+function onScoreKeydown(e, index) {
+  if (e.key === "Enter") {
+    e.preventDefault();
+    const next = $$("#scoreInputs input")[index + 1];
+    if (next) next.focus();
+    else if (!$("#addRound").disabled) addRound();
+  } else if (e.key === "Escape") {
+    e.preventDefault();
+    clearScoreInputs();
+  }
+}
+
+function renderInputs(container, createInput) {
+  const inputs = state.players.map((_, i) => createInput(i));
+
+  if (!getMode().isTeam) {
+    container.className = "grid";
+    container.replaceChildren(...inputs);
     return;
   }
 
-  const prevNames = normalizeNames(state).filter(Boolean);
-  const prevTotals = state.totals || {};
-  const map = {};
-  for(let i=0;i<Math.min(prevNames.length, names.length);i++){ map[prevNames[i]] = names[i]; }
+  const createGroup = (color, title, children) => {
+    const group = createElement("div", `team-group team-${color}`);
+    group.append(createElement("div", "team-title", title), ...children);
+    return group;
+  };
+  container.className = "grid-team";
+  container.replaceChildren(
+    createGroup("red", "레드팀", inputs.slice(0, TEAM_SIZE)),
+    createGroup("blue", "블루팀", inputs.slice(TEAM_SIZE))
+  );
+}
 
-  const newTotals = {};
-  for(const oldName of prevNames){
-    const nn = map[oldName] || oldName;
-    newTotals[nn] = (newTotals[nn] || 0) + safeInt(prevTotals[oldName], 0);
+function buildKpiBox(title, value, { boxClass = "", note = "" } = {}) {
+  return `
+    <div class="box ${boxClass}">
+      <div class="t">${title}</div>
+      <div class="v"><span class="v-main">${value}</span>${note}</div>
+    </div>`;
+}
+
+function buildKpiHTML() {
+  const remain = getRemainingGames();
+
+  if (getMode().isTeam) {
+    const { red, blue } = getTeamTotals(state.totals);
+    return `
+      <div class="kpi team-kpi">
+        ${buildKpiBox("레드팀 점수", `${red}점`, { boxClass: "red-box" })}
+        ${buildKpiBox("남은 판 수", `${remain}판`, { boxClass: "vs-box" })}
+        ${buildKpiBox("블루팀 점수", `${blue}점`, { boxClass: "blue-box" })}
+      </div>`;
   }
-  for(const nn of names){ if(newTotals[nn] == null) newTotals[nn] = 0; }
 
-  const newHistory = (state.history || []).map(r=>{
-    const delta = r?.delta || {};
-    const nd = {};
-    for(const oldName of Object.keys(delta)){
-      const nn = map[oldName] || oldName;
-      nd[nn] = (nd[nn] || 0) + safeInt(delta[oldName],0);
-    }
-    return { ...r, delta: nd };
+  const current = sumScores(state.players, state.totals);
+  const maxPossible = current + remain * SETTINGS.maxPerGame;
+  const diff = maxPossible - SETTINGS.totalGames * SETTINGS.maxPerGame;
+  const diffText = diff === 0 ? "±0점" : `${diff > 0 ? "+" : ""}${diff}점`;
+  return `
+    <div class="kpi">
+      ${buildKpiBox("현재 점령 점수", `${current}점`)}
+      ${buildKpiBox("남은 판 수", `${remain}판`)}
+      ${buildKpiBox("최대 가능 점수", `${maxPossible}점`, { note: `<span class="diff">(${diffText})</span>` })}
+    </div>`;
+}
+
+function buildRankingHTML() {
+  const rowClass = (isRed) => {
+    if (!getMode().isTeam) return "";
+    return isRed ? "row-red" : "row-blue";
+  };
+  const rows = getRanking().map(({ name, score, isRed }, i) => `
+    <tr class="${rowClass(isRed)}">
+      <td>${i + 1}</td>
+      <td><span class="player-link" data-player="${escapeHTML(name)}">${escapeHTML(name)}</span></td>
+      <td class="score-cell">${score}</td>
+    </tr>`);
+
+  return `
+    <table class="table">
+      <thead><tr><th>순위</th><th>이름</th><th>점수</th></tr></thead>
+      <tbody>${rows.join("")}</tbody>
+    </table>`;
+}
+
+function buildLogHTML() {
+  if (!state.history.length) return `<div class="empty-log">아직 기록이 없습니다.</div>`;
+  return state.history.map(buildLogEntry).reverse().join("");
+}
+
+function buildLogEntry(round, index) {
+  const { isTeam } = getMode();
+
+  let teamScore = "";
+  if (isTeam) {
+    const { red, blue } = getTeamTotals(round.delta);
+    teamScore = `
+      <div class="log-vs">
+        <span class="log-red">🔴 ${red}</span>
+        <span class="log-vs-sep">vs</span>
+        <span class="log-blue">🔵 ${blue}</span>
+      </div>`;
+  }
+
+  const lines = state.players
+    .map((name, i) => ({ name, isRed: isRedSlot(i), result: round.parsed[i] }))
+    .sort((a, b) => a.result.rank - b.result.rank)
+    .map(({ name, isRed, result }) => {
+      const color = isTeam ? (isRed ? "log-red" : "log-blue") : "";
+      const failMark = result.re || result.x ? ` <span class="log-fail">❌</span>` : "";
+      return `<span class="${color}">${escapeHTML(name)} ㅣ ${rankLabel(result)} ㅣ ${round.delta[name]}점${failMark}</span>`;
+    });
+
+  return `
+    <div class="log-entry">
+      <div class="log-head">
+        <div class="log-title-group">
+          <div class="log-badge">${index + 1}판 [ ${escapeHTML(round.map || "맵 미지정")} ]</div>
+          ${teamScore}
+        </div>
+        <button class="del-btn" data-round="${index}">삭제</button>
+      </div>
+      <div class="log-body">${lines.join("<br>")}</div>
+    </div>`;
+}
+
+function getMatches(name) {
+  const index = state.players.indexOf(name);
+  return state.history.map((round, i) => ({
+    matchNum: i + 1,
+    map: round.map,
+    ...round.parsed[index],
+  }));
+}
+
+const getRecentMatches = (name) => getMatches(name).slice(-30);
+const matchText = (m) => `${m.matchNum}번째 판 - (${m.map}) - ${rankLabel(m)}`;
+
+function showPlayerProfile(name) {
+  const matches = getMatches(name);
+  const finished = matches.filter((m) => !m.x && !m.re);
+  const xCount = matches.filter((m) => m.x).length;
+  const reCount = matches.length - finished.length - xCount;
+  const firstCount = matches.filter((m) => m.rank === 1).length;
+  const avgRank = finished.length
+    ? (finished.reduce((sum, m) => sum + m.rank, 0) / finished.length).toFixed(1)
+    : "-";
+
+  const score = safeInt(state.totals[name]);
+  const isMvp = score === getRanking()[0].score;
+
+  const recent = getRecentMatches(name).reverse();
+  const recentHTML = recent.length
+    ? `<ul class="profile-match-list">${recent.map((m) => `<li>${escapeHTML(matchText(m))}</li>`).join("")}</ul>`
+    : `<div class="profile-empty">기록 없음</div>`;
+
+  const buildItem = (title, value, valueClass = "") => `
+    <div class="profile-item">
+      <div class="profile-t">${title}</div>
+      <div class="profile-v ${valueClass}">${value}</div>
+    </div>`;
+
+  $("#profileContent").innerHTML = `
+    <div class="profile-header">
+      <h2 class="profile-name">${escapeHTML(name)} ${isMvp ? '<span class="mvp-badge">👑 MVP</span>' : ""}</h2>
+    </div>
+    <div class="profile-grid">
+      ${buildItem("총 획득 점수", `${score}점`, "text-soft")}
+      ${buildItem("평균 순위", `${avgRank}등`)}
+      ${buildItem("1등 횟수", `${firstCount}회`)}
+      ${buildItem("완주 / 리타 / 초사", `${finished.length} / <span class="text-red">${reCount}</span> / ${xCount}`)}
+    </div>
+    <div class="profile-recent">
+      <div class="profile-recent-head">
+        <div class="profile-t">최근 경기 폼 (최대 30판)</div>
+        <button class="ghost btn-sm" data-copy-player="${escapeHTML(name)}">📋 전체 복사</button>
+      </div>
+      ${recentHTML}
+    </div>`;
+  show("#profileModal");
+}
+
+function copyPlayerProfile(name) {
+  const recent = getRecentMatches(name);
+  if (!recent.length) return alert("복사할 기록이 없습니다.");
+
+  const mapStats = {};
+  recent.forEach((m) => {
+    const stats = (mapStats[m.map] ??= {});
+    const key = m.x ? "x" : m.re ? "re" : m.rank;
+    stats[key] = (stats[key] || 0) + 1;
   });
 
-  state.players = names;
-  state.totals = newTotals;
-  state.history = newHistory;
-  save(state);
-  render();
-}
-
-function editPlayers(){
-  $("#registerCard").classList.remove("hidden");
-  $("#mainBoard").classList.add("hidden");
-  $("#editPlayers").classList.add("hidden");
-  const first = $("#playerInputs input");
-  if(first) first.focus();
-}
-
-function addRound(){
-  const state = window.__state;
-  const conf = getModeConfig(state.mode);
-  if(!isRegistered(state)) return alert("먼저 선수를 등록해주세요.");
-  if(isFinished(state)) return alert("30판이 모두 종료되었습니다.");
-
-  const mapSelect = $("#mapSelect");
-  const rMapSelect = $("#randomMapSelect");   if(mapSelect && !mapSelect.value) {     alert("맵을 먼저 골라주세요!");     mapSelect.focus();     return;   }   if(mapSelect && mapSelect.value === "랜덤") {     if(rMapSelect && !rMapSelect.value) {       alert("랜덤으로 나온 맵을 선택해주세요!");       rMapSelect.focus();       return;     }   }   const inputs = $$("#scoreInputs input");
-  const tokens = inputs.map(i=>i.value.trim());
-
-  let parsed;
-  try{ parsed = tokens.map(parseToken); }
-  catch(e){ return alert(`입력값을 확인해주세요: ${e.message}`); }
-
-  const byRank = {};
-  for(let i=0;i<parsed.length;i++){
-    const rk = parsed[i].rank;
-    byRank[rk] = byRank[rk] || [];
-    byRank[rk].push(state.players[i]);
-  }
-  const dup = Object.entries(byRank).filter(([_,arr])=>arr.length >= 2);
-  if(dup.length){
-    const msg = dup.map(([rk,arr])=>`${rk}등: ${arr.join(", ")}`).join("\n");
-    return alert("등수가 중복되었습니다!\n" + msg);
-  }
-
-  ensureTotals(state);
-  const delta = {};
-  for(let i=0;i<conf.rosterSize;i++){
-    const name = state.players[i];
-    delta[name] = scoreFrom(parsed[i]);
-  }
-  for(const name of state.players){
-    state.totals[name] = safeInt(state.totals[name],0) + safeInt(delta[name],0);
-  }
-
-  let finalMap = mapSelect ? mapSelect.value : "";
-  if (finalMap === "랜덤") {
-    finalMap = `랜덤 - ${rMapSelect.value}`;
-  }
-
-  state.history.push({
-    ts: nowISO(),
-    map: finalMap,
-    tokens,
-    parsed: parsed.map(p=>({rank:p.rank,re:p.re,x:p.x})),
-    delta
+  const mapLines = Object.entries(mapStats).map(([map, { re, x, ...ranks }]) => {
+    const parts = Object.entries(ranks).map(([rank, count]) => `${rank}등 : ${count}번`);
+    if (re) parts.push(`리타 : ${re}번`);
+    if (x) parts.push(`초사 : ${x}번`);
+    return `[${map}] ${parts.join(", ")}`;
   });
 
-  if(mapSelect) {
-    mapSelect.value = "";
-  }
-  if(rMapSelect) {
-    rMapSelect.value = "";
-    rMapSelect.classList.add("hidden");
-  }
-  
-  clearScoreInputs();
-  save(state);
-  render();
+  const text = [
+    `[ ${name} 님의 최근 경기 폼 ]`,
+    "",
+    "■ 경기 기록",
+    ...recent.map(matchText),
+    "",
+    "■ 맵별 등수 통계",
+    ...mapLines,
+  ].join("\n");
+
+  copyText(text, "프로필 기록이 복사되었습니다!");
 }
 
-function undoRound(){
-  const state = window.__state;
-  if(!state.history.length) return alert("되돌릴 기록이 없습니다.");
-  if(!confirm("마지막 1판의 기록을 삭제하시겠습니까?")) return;
+function settle() {
+  if (!isRegistered()) return alert("선수 등록을 먼저 진행해주세요.");
+  if (!state.history.length) return alert("기록이 최소 1판 이상 있어야 합니다.");
 
-  ensureTotals(state);
-  const last = state.history.pop();
-  const delta = last?.delta || {};
-
-  for(const name of state.players){
-    state.totals[name] = safeInt(state.totals[name],0) - safeInt(delta[name],0);
-  }
-  save(state);
-  render();
+  $("#receiptArea").innerHTML = buildReceiptHTML();
+  show("#resultModal");
+  $(".result-scroll").scrollTop = 0;
 }
 
-window.deleteRound = function(idx) {
-  const state = window.__state;
-  if(!confirm(`${idx+1}판 기록을 삭제하시겠습니까?`)) return;
-  state.history.splice(idx, 1);
-  recalculateHistory();
-};
-
-function recalculateHistory() {
-  const state = window.__state;
-  const conf = getModeConfig(state.mode);
-  const newTotals = {};
-  for(const n of state.players) newTotals[n] = 0;
-  
-  for(const row of state.history){
-    const newDelta = {};
-    for(let i=0; i<conf.rosterSize; i++){
-      const name = state.players[i];
-      const p = row.parsed[i];
-      const s = scoreFrom(p);
-      newDelta[name] = s;
-      newTotals[name] += s;
-    }
-    row.delta = newDelta;
-  }
-  state.totals = newTotals;
-  save(state);
-  render();
+function buildReceiptRow({ name, score }, index, { isMvp, highlight = false }) {
+  return `
+    <div class="r-row ${highlight ? "r-first" : ""}">
+      <div class="r-rank">${index + 1}</div>
+      <div class="r-name">${escapeHTML(name)}${isMvp ? '<span class="r-mvp">MVP</span>' : ""}</div>
+      <div class="r-score">${score}</div>
+    </div>`;
 }
 
-function resetAll(){
-  if(!confirm("현재 점수판의 모든 데이터를 초기화하시겠습니까?")) return;
-  window.__state = getDefaultState(window.__state.mode);
-  save(window.__state);
-  render();
+function buildSoloReceipt(ranking) {
+  const rows = ranking.map((row, i) =>
+    buildReceiptRow(row, i, { isMvp: i === 0, highlight: i === 0 })
+  );
+  return `<div class="receipt-list">${rows.join("")}</div>`;
 }
 
-function buildReceiptHTML(state, perStats, names, conf) {
-  const currentTabName = tabs.find(t => t.id === activeTabId)?.name || "점수판";
-  const rows = names.map(name => ({ name, score: safeInt(state.totals[name],0) })).sort((a,b)=>b.score-a.score);
-  const leader = rows[0]?.score ?? 0;
-  const d = new Date();
-  const dateStr = `${d.getFullYear()}.${String(d.getMonth()+1).padStart(2,'0')}.${String(d.getDate()).padStart(2,'0')} ${String(d.getHours()).padStart(2,'0')}:${String(d.getMinutes()).padStart(2,'0')}`;
+function buildTeamReceipt(ranking) {
+  const { red, blue } = getTeamTotals(state.totals);
+  const topScore = ranking[0].score;
 
-  let contentHTML = "";
+  const buildTeam = (title, colorClass, score, isWin) => `
+    <div class="r-team ${isWin ? "win" : ""}">
+      <div class="r-team-name ${colorClass}">${title}</div>
+      <div class="r-team-val">${score}</div>
+    </div>`;
+  const buildColumn = (rows) => `
+    <div class="r-col">
+      ${rows.map((row, i) => buildReceiptRow(row, i, { isMvp: row.score === topScore })).join("")}
+    </div>`;
 
-  if(conf.isTeam) {
-    let redTotal = 0, blueTotal = 0;
-    for(let i=0; i<4; i++) redTotal += safeInt(state.totals[names[i]], 0);
-    for(let i=4; i<8; i++) blueTotal += safeInt(state.totals[names[i]], 0);
-    
-    const isRedWin = redTotal > blueTotal;
-    const isBlueWin = blueTotal > redTotal;
+  return `
+    <div class="receipt-team-score">
+      ${buildTeam("RED TEAM", "text-red", red, red > blue)}
+      <div class="r-vs">VS</div>
+      ${buildTeam("BLUE TEAM", "text-blue", blue, blue > red)}
+    </div>
+    <div class="receipt-grid-team">
+      ${buildColumn(ranking.filter((row) => row.isRed))}
+      ${buildColumn(ranking.filter((row) => !row.isRed))}
+    </div>`;
+}
 
-    const redRows = names.slice(0,4).map(n => ({name: n, score: safeInt(state.totals[n],0)})).sort((a,b)=>b.score-a.score);
-    const blueRows = names.slice(4,8).map(n => ({name: n, score: safeInt(state.totals[n],0)})).sort((a,b)=>b.score-a.score);
-
-    contentHTML = `
-      <div class="receipt-team-score">
-        <div class="r-team ${isRedWin?'win':''}">
-          <div class="r-team-name" style="color:var(--danger)">RED TEAM</div>
-          <div class="r-team-val">${redTotal}</div>
-        </div>
-        <div class="r-vs">VS</div>
-        <div class="r-team ${isBlueWin?'win':''}">
-          <div class="r-team-name" style="color:var(--blue)">BLUE TEAM</div>
-          <div class="r-team-val">${blueTotal}</div>
-        </div>
-      </div>
-      <div class="receipt-grid-team">
-        <div class="r-col">
-          ${redRows.map((r,i) => `
-            <div class="r-row">
-              <div class="r-rank">${i+1}</div>
-              <div class="r-name">${escapeHTML(r.name)}${r.score === leader ? '<span class="r-mvp">MVP</span>' : ''}</div>
-              <div class="r-score">${r.score}</div>
-            </div>
-          `).join("")}
-        </div>
-        <div class="r-col">
-          ${blueRows.map((r,i) => `
-            <div class="r-row">
-              <div class="r-rank">${i+1}</div>
-              <div class="r-name">${escapeHTML(r.name)}${r.score === leader ? '<span class="r-mvp">MVP</span>' : ''}</div>
-              <div class="r-score">${r.score}</div>
-            </div>
-          `).join("")}
-        </div>
-      </div>
-    `;
-  } else {
-    contentHTML = `
-      <div class="receipt-list">
-        ${rows.map((r,i) => `
-          <div class="r-row ${i===0?'r-first':''}">
-            <div class="r-rank">${i+1}</div>
-            <div class="r-name">${escapeHTML(r.name)}${i===0 ? '<span class="r-mvp">MVP</span>' : ''}</div>
-            <div class="r-score">${r.score}</div>
-          </div>
-        `).join("")}
-      </div>
-    `;
-  }
-
+function buildReceiptHTML() {
+  const ranking = getRanking();
+  const dateText = nowText().slice(0, 16).replaceAll("-", ".");
   return `
     <div class="receipt-inner">
       <div class="receipt-header">
         <div class="r-title">Match Result</div>
-        <div class="r-subtitle">${currentTabName} · ${dateStr}</div>
+        <div class="r-subtitle">${escapeHTML(getActiveTabName())} · ${dateText}</div>
       </div>
-      ${contentHTML}
+      ${getMode().isTeam ? buildTeamReceipt(ranking) : buildSoloReceipt(ranking)}
       <div class="receipt-footer">Generated by Hall of Glory · 제작: Xesi</div>
-    </div>
-  `;
-}
-
-function settle(){
-  const state = window.__state;
-  if(!isRegistered(state)) return alert("선수 등록을 먼저 진행해주세요.");
-  if((state.history?.length || 0) === 0) return alert("기록이 최소 1판 이상 있어야 합니다.");
-
-  ensureTotals(state);
-  const conf = getModeConfig(state.mode);
-  const names = normalizeNames(state);
-  const perStats = computePerPlayerStats(state);
-
-  $("#receiptArea").innerHTML = buildReceiptHTML(state, perStats, names, conf);
-  $("#resultModal").classList.remove("hidden");
-}
-
-function fallbackCopyTextToClipboard(text) {
-  var textArea = document.createElement("textarea");
-  textArea.value = text;
-  textArea.style.top = "0";
-  textArea.style.left = "0";
-  textArea.style.position = "fixed";
-  document.body.appendChild(textArea);
-  textArea.focus();
-  textArea.select();
-  try {
-    document.execCommand('copy');
-    alert("팀 배정 결과가 복사되었습니다!\n디스코드나 카카오톡에 바로 붙여넣기(Ctrl+V) 하세요.");
-  } catch (err) {
-    alert("복사에 실패했습니다.");
-  }
-  document.body.removeChild(textArea);
-}
-
-function copyPinballResult() {
-  if(!window.__tempPinballResult || window.__tempPinballResult.length !== 8) return;
-  const r = window.__tempPinballResult.slice(0,4);
-  const b = window.__tempPinballResult.slice(4,8);
-  
-  let txt = `🎲 내전 팀 배정 결과 🎲\n\n`;
-  txt += `🔴 RED TEAM\n${r.map((x,i)=>`${i+1}.${x}`).join('\n')}\n\n`;
-  txt += `🔵 BLUE TEAM\n${b.map((x,i)=>`${i+1}.${x}`).join('\n')}`;
-  
-  if (!navigator.clipboard) {
-    fallbackCopyTextToClipboard(txt);
-    return;
-  }
-  navigator.clipboard.writeText(txt).then(() => {
-    alert("팀 배정 결과가 복사되었습니다!\n디스코드나 카카오톡에 바로 붙여넣기(Ctrl+V) 하세요.");
-  }).catch(() => fallbackCopyTextToClipboard(txt));
+    </div>`;
 }
 
 function copyReceiptText() {
-  const state = window.__state;
-  const conf = getModeConfig(state.mode);
-  const names = normalizeNames(state);
-  const currentTabName = tabs.find(t => t.id === activeTabId)?.name || "점수판";
-  const rows = names.map(n => ({ name: n, score: safeInt(state.totals[n],0) })).sort((a,b)=>b.score-a.score);
-  const leader = rows[0]?.score ?? 0;
+  const { isTeam } = getMode();
+  const ranking = getRanking();
+  const topScore = ranking[0].score;
 
-  let txt = `[ Hall of Glory - ${currentTabName} ]\n\n`;
-
-  if (conf.isTeam) {
-    let redTotal = 0, blueTotal = 0;
-    for(let i=0; i<4; i++) redTotal += safeInt(state.totals[names[i]], 0);
-    for(let i=4; i<8; i++) blueTotal += safeInt(state.totals[names[i]], 0);
-
-    txt += `🔴 RED TEAM : ${redTotal}점 ${redTotal > blueTotal ? "👑" : ""}\n`;
-    txt += `🔵 BLUE TEAM : ${blueTotal}점 ${blueTotal > redTotal ? "👑" : ""}\n\n`;
-    txt += `[ 개인 점수 ]\n`;
+  let text = `[ Hall of Glory - ${getActiveTabName()} ]\n\n`;
+  if (isTeam) {
+    const { red, blue } = getTeamTotals(state.totals);
+    text += `🔴 RED TEAM : ${red}점 ${red > blue ? "👑" : ""}\n`;
+    text += `🔵 BLUE TEAM : ${blue}점 ${blue > red ? "👑" : ""}\n\n`;
+    text += `[ 개인 점수 ]\n`;
   } else {
-    txt += `[ 개인전 점수 ]\n`;
+    text += `[ 개인전 점수 ]\n`;
   }
 
-  rows.forEach((r, i) => {
-    const mvp = (r.score === leader) ? " 👑 MVP" : "";
-    let teamMarker = "";
-    if(conf.isTeam) {
-        const idx = names.indexOf(r.name);
-        teamMarker = idx < 4 ? "🔴 " : "🔵 ";
-    }
-    txt += `${i+1}위. ${teamMarker}${r.name} (${r.score}점)${mvp}\n`;
+  ranking.forEach(({ name, score, isRed }, i) => {
+    const team = isTeam ? (isRed ? "🔴 " : "🔵 ") : "";
+    const mvp = score === topScore ? " 👑 MVP" : "";
+    text += `${i + 1}위. ${team}${name} (${score}점)${mvp}\n`;
   });
 
-  if (!navigator.clipboard) {
-    fallbackCopyTextToClipboard(txt);
-    return;
-  }
-  navigator.clipboard.writeText(txt).then(() => {
-    alert("결과가 복사되었습니다!\n디스코드나 카카오톡에 바로 붙여넣기(Ctrl+V) 하세요.");
-  }).catch(() => fallbackCopyTextToClipboard(txt));
+  copyText(text, "결과가 복사되었습니다!\n디스코드나 카카오톡에 바로 붙여넣기(Ctrl+V) 하세요.");
 }
 
-function exportReceiptImage() {
-  const el = $("#receiptArea");
-  html2canvas(el, { backgroundColor: '#11141d', scale: 2 }).then(canvas => {
-    const a = document.createElement('a');
-    a.href = canvas.toDataURL('image/png');
-    a.download = `HallOfGlory_Result_${Date.now()}.png`;
-    a.click();
-  });
+async function exportReceiptImage() {
+  $(".result-scroll").scrollTop = 0;
+  const canvas = await html2canvas($("#receiptArea"), { backgroundColor: "#11141d", scale: 2 });
+  downloadFile(canvas.toDataURL("image/png"), `HallOfGlory_Result_${Date.now()}.png`);
 }
 
-function exportData(){
-  const state = window.__state;
-  const currentTabName = tabs.find(t => t.id === activeTabId)?.name || "점수판";
+function exportData() {
+  const tabName = getActiveTabName();
+  const savedAt = nowText();
   const pack = {
     app: "Hall of Glory",
-    tabName: currentTabName,
-    savedAt: nowISO(),
+    tabName,
+    savedAt,
     theme: localStorage.getItem(THEME_KEY) || "dark",
     state,
-    settlePhoto: localStorage.getItem(PHOTO_KEY) || ""
+    settlePhoto: localStorage.getItem(PHOTO_KEY) || "",
   };
-  const blob = new Blob([JSON.stringify(pack)], {type:"application/json"});
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement("a");
-  a.href = url;
-  a.download = `hall_of_glory_${currentTabName}_${pack.savedAt.replaceAll(":","").replaceAll(" ","_")}.json`;
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
+
+  const url = URL.createObjectURL(new Blob([JSON.stringify(pack)], { type: "application/json" }));
+  const timestamp = savedAt.replaceAll(":", "").replaceAll(" ", "_");
+  downloadFile(url, `hall_of_glory_${tabName}_${timestamp}.json`);
   URL.revokeObjectURL(url);
 }
 
-function importData(){
-  const input = $("#importFile");
-  if(!input) return;
-  input.value = "";
-  try{ if(typeof input.showPicker === "function"){ input.showPicker(); return; } }catch(e){}
-  input.click();
+async function onImportFileChange(e) {
+  const file = e.target.files[0];
+  if (!file) return;
+  try {
+    importPack(JSON.parse(await file.text()));
+  } catch {
+    alert("데이터 불러오기에 실패했습니다.");
+  }
+  e.target.value = "";
 }
 
-function handleImportFile(file){
-  const reader = new FileReader();
-  reader.onload = ()=>{
-    try{
-      const pack = JSON.parse(String(reader.result || "{}"));
-      const theme = pack?.theme === "light" ? "light" : "dark";
-      const state = pack?.state;
+function importPack(pack) {
+  const data = pack?.state;
+  const isValid = data && Array.isArray(data.players) && Array.isArray(data.history)
+    && typeof data.totals === "object";
+  if (!isValid) return alert("잘못된 형식의 파일입니다.");
 
-      if(!state || !Array.isArray(state.players) || !Array.isArray(state.history) || typeof state.totals !== "object"){
-        alert("잘못된 형식의 파일입니다.");
-        return;
-      }
-      if(!state.mode) state.mode = "occ";
+  const fileMode = MODES[data.mode || "occ"];
+  if (fileMode !== getMode()) {
+    return alert(
+      `불러오기 실패!\n현재 탭은 [${getMode().label}] 모드인데, 불러오려는 파일은 [${fileMode.label}] 모드입니다.\n`
+      + "알맞은 모드의 탭에서 불러와주세요."
+    );
+  }
 
-      const currentTab = tabs.find(t => t.id === activeTabId);
-      const currentMode = currentTab ? currentTab.mode : "occ";
+  if (typeof pack.settlePhoto === "string") localStorage.setItem(PHOTO_KEY, pack.settlePhoto);
+  else localStorage.removeItem(PHOTO_KEY);
 
-      if (state.mode !== currentMode) {
-        const curName = currentMode === "civil" ? "내전(8인)" : "점령(4인)";
-        const impName = state.mode === "civil" ? "내전(8인)" : "점령(4인)";
-        alert(`불러오기 실패!\n현재 탭은 [${curName}] 모드인데, 불러오려는 파일은 [${impName}] 모드입니다.\n알맞은 모드의 탭에서 불러와주세요.`);
-        return;
-      }
-
-      localStorage.setItem(THEME_KEY, theme);
-      if(typeof pack?.settlePhoto === "string") localStorage.setItem(PHOTO_KEY, pack.settlePhoto);
-      else localStorage.removeItem(PHOTO_KEY);
-
-      setTheme(theme);
-      window.__state = state;
-      saveCurrentTab();
-      render();
-      alert("데이터를 성공적으로 불러왔습니다.");
-    }catch(e){ alert("데이터 불러오기에 실패했습니다."); }
-  };
-  reader.readAsText(file, "utf-8");
+  setTheme(pack.theme);
+  state = normalizeState(data, state.mode);
+  saveState();
+  render();
+  alert("데이터를 성공적으로 불러왔습니다.");
 }
+
+const ADMIN_PASSWORD = "0814";
 
 function checkAdminAuth() {
-  const pwd = prompt("임시 비밀번호를 입력해주세요.");
-  if(pwd === "0814") return true;
-  if(pwd !== null) alert("비밀번호가 일치하지 않습니다.");
+  const input = prompt("임시 비밀번호를 입력해주세요.");
+  if (input === ADMIN_PASSWORD) return true;
+  if (input !== null) alert("비밀번호가 일치하지 않습니다.");
   return false;
 }
 
-function openSettingsModal() {
-  const tb = $("#setTbody");
-  tb.innerHTML = "";
-  for(let i=1; i<=8; i++) {
-    tb.innerHTML += `
-      <tr>
-        <td style="text-align:center; font-weight:bold;">${i}등</td>
-        <td><input type="number" id="setG_${i}" value="${SETTINGS.goalPoints[i]}" class="set-inp" /></td>
-        <td><input type="number" id="setR_${i}" value="${SETTINGS.retaPoints[i]}" class="set-inp" /></td>
-      </tr>
-    `;
-  }
-  $("#setXPoints").value = SETTINGS.xPoints;
-  $("#settingsModal").classList.remove("hidden");
-}
-
-function saveSettingsAction() {
-  const newSet = { goalPoints:{}, retaPoints:{}, xPoints:0 };
-  for(let i=1; i<=8; i++) {
-    newSet.goalPoints[i] = safeInt($(`#setG_${i}`).value, 0);
-    newSet.retaPoints[i] = safeInt($(`#setR_${i}`).value, 0);
-  }
-  newSet.xPoints = safeInt($("#setXPoints").value, 0);
-  saveCustomSettings(newSet);
-  alert("설정이 저장되었으며, 기존 기록이 새 점수에 맞게 재계산되었습니다.");
-  $("#settingsModal").classList.add("hidden");
-}
-
-function openPinballModal() {
-  $("#pinballInput").value = "";
-  $("#pinballInputArea").style.display = "block";
-  $("#pbCanvasWrap").style.display = "none";
-  $("#pinballResultArea").style.display = "none";
-  $("#pinballModal").classList.remove("hidden");
-}
-
-let pinballAnimId = null;
-let pinballSpeed = 1;
-let pinballSkip = false;
-let pendingNames = [];
-let redTeamResult = [];
-let blueTeamResult = [];
-
-function runPinballAction() {
-  const text = $("#pinballInput").value;
-  const names = text.split(/,|\n/).map(s=>s.trim()).filter(Boolean);
-  if(names.length !== 8) return alert(`정확히 8명의 닉네임을 입력해주세요. (현재 ${names.length}명)`);
-  
-  pendingNames = [...names];
-  for(let i = pendingNames.length - 1; i > 0; i--){
-    const j = Math.floor(Math.random() * (i + 1));
-    [pendingNames[i], pendingNames[j]] = [pendingNames[j], pendingNames[i]];
-  }
-  
-  redTeamResult = [];
-  blueTeamResult = [];
-  window.__tempPinballResult = [];
-
-  $("#pinballInputArea").style.display = "none";
-  $("#pbCanvasWrap").style.display = "block";
-  $("#pinballResultArea").style.display = "none";
-
-  const cvs = $("#pbCanvas");
-  const ctx = cvs.getContext("2d");
-  const cw = 460;
-  const ch = 650;
-  cvs.width = cw;
-  cvs.height = ch;
-
-  pinballSpeed = 1;
-  pinballSkip = false;
-  const speedBtn = $("#speedPinballAnim");
-  if(speedBtn) speedBtn.textContent = "⏩ 1배속";
-
-  const lines = [
-      {x1: 230, y1: 530, x2: 230, y2: 650} 
-  ];
-
-  const pegs = [];
-  for(let i=0; i<12; i++){
-      let cols = (i%2===0) ? 10 : 9;
-      let spacing = 46;
-      let offset = (i%2===0) ? 23 : 46;
-      for(let j=0; j<cols; j++){
-          pegs.push({x: j*spacing + offset, y: 80 + i*35, r: 4});
-      }
-  }
-
-  const balls = [];
-  const roles = ['red','red','red','red','blue','blue','blue','blue'];
-  for(let i = roles.length - 1; i > 0; i--){
-    const j = Math.floor(Math.random() * (i + 1));
-    [roles[i], roles[j]] = [roles[j], roles[i]];
-  }
-
-  for (let i = 0; i < 8; i++) {
-    balls.push({
-        x: 230 + (Math.random() - 0.5) * 150, 
-        y: -30 - (i * 45), 
-        vx: (Math.random() - 0.5) * 5,
-        vy: 2,
-        r: 10,
-        settled: false,
-        revealed: false,
-        color: '#64748b', 
-        name: '',
-        targetSide: roles[i]
-    });
-  }
-
-  let frame = 0;
-  if(pinballAnimId) cancelAnimationFrame(pinballAnimId);
-
-  function draw() {
-    if(pinballSkip) {
-        finishPinball();
-        return;
-    }
-
-    ctx.clearRect(0, 0, cw, ch);
-
-    ctx.fillStyle = 'rgba(239, 68, 68, 0.05)';
-    ctx.fillRect(0, ch - 120, cw/2, 120);
-    ctx.fillStyle = 'rgba(59, 130, 246, 0.05)';
-    ctx.fillRect(cw/2, ch - 120, cw/2, 120);
-
-    ctx.strokeStyle = 'rgba(255,255,255,0.15)';
-    ctx.lineWidth = 4;
-    ctx.lineCap = 'round';
-    lines.forEach(l => {
-        ctx.beginPath();
-        ctx.moveTo(l.x1, l.y1);
-        ctx.lineTo(l.x2, l.y2);
-        ctx.stroke();
-    });
-
-    ctx.fillStyle = '#0ea5e9';
-    pegs.forEach(p => {
-        ctx.beginPath();
-        ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2);
-        ctx.fill();
-    });
-
-    let allSettled = true;
-
-    for(let step = 0; step < pinballSpeed; step++) {
-        balls.forEach(b => {
-            if(!b.settled) {
-                allSettled = false;
-                b.vy += 0.4; 
-                b.x += b.vx;
-                b.y += b.vy;
-
-                if (b.y > 450 && b.y < 530) {
-                    const tx = b.targetSide === 'red' ? 115 : 345;
-                    b.vx += (tx - b.x) * 0.015;
-                }
-
-                b.vx *= 0.98; 
-                b.vy *= 0.98;
-
-                pegs.forEach(p => {
-                    const dx = b.x - p.x;
-                    const dy = b.y - p.y;
-                    const distSq = dx*dx + dy*dy;
-                    if (distSq < (b.r + p.r)*(b.r + p.r)) {
-                        const dist = Math.sqrt(distSq);
-                        const nx = dx / dist;
-                        const ny = dy / dist;
-                        const overlap = (b.r + p.r) - dist;
-
-                        b.x += nx * overlap;
-                        b.y += ny * overlap;
-
-                        const dot = b.vx*nx + b.vy*ny;
-                        b.vx = (b.vx - 2 * dot * nx) * 0.75;
-                        b.vy = (b.vy - 2 * dot * ny) * 0.75;
-                        b.vx += (Math.random() - 0.5); 
-                    }
-                });
-
-                if (b.y > 530) {
-                    if (b.targetSide === 'red' && b.x > 215) { b.x = 215; b.vx = -Math.abs(b.vx) * 0.5; }
-                    if (b.targetSide === 'blue' && b.x < 245) { b.x = 245; b.vx = Math.abs(b.vx) * 0.5; }
-                }
-
-                if (b.x < b.r) { b.x = b.r; b.vx *= -0.8; }
-                if (b.x > cw - b.r) { b.x = cw - b.r; b.vx *= -0.8; }
-
-                if (b.y > 540 && !b.revealed) {
-                    b.revealed = true;
-                    b.color = b.targetSide === 'red' ? '#ef4444' : '#3b82f6';
-                    b.name = pendingNames.pop();
-                    if(b.targetSide === 'red') redTeamResult.push(b.name);
-                    else blueTeamResult.push(b.name);
-                }
-
-                if (b.y > ch - b.r - 35) {
-                    b.y = ch - b.r - 35;
-                    b.vy *= -0.4;
-                    b.vx *= 0.6;
-                    if(Math.abs(b.vy) < 1 && Math.abs(b.vx) < 1) {
-                        b.settled = true;
-                    }
-                }
-            }
-        });
-    }
-
-    balls.forEach(b => {
-        ctx.fillStyle = b.color;
-        ctx.beginPath();
-        ctx.arc(b.x, b.y, b.r, 0, Math.PI * 2);
-        ctx.fill();
-        
-        ctx.strokeStyle = b.revealed ? '#fff' : '#475569';
-        ctx.lineWidth = 1.5;
-        ctx.stroke();
-
-        if (b.revealed) {
-            ctx.fillStyle = '#fff';
-            ctx.font = '800 11px Pretendard';
-            ctx.fillText(b.name.substring(0,3), b.x, b.y - 14);
-        }
-    });
-
-    ctx.fillStyle = '#cbd5e1';
-    ctx.font = '800 16px Pretendard';
-    ctx.textAlign = 'center';
-    ctx.fillText('RED TEAM', cw*0.25, ch - 10);
-    ctx.fillText('BLUE TEAM', cw*0.75, ch - 10);
-
-    if (!allSettled && frame < 1500) {
-        frame++;
-        pinballAnimId = requestAnimationFrame(draw);
-    } else {
-        finishPinball();
-    }
-  }
-
-  function finishPinball() {
-    cancelAnimationFrame(pinballAnimId);
-    $("#pbCanvasWrap").style.display = "none";
-    
-    while(pendingNames.length > 0) {
-        if(redTeamResult.length < 4) redTeamResult.push(pendingNames.pop());
-        else blueTeamResult.push(pendingNames.pop());
-    }
-    
-    window.__tempPinballResult = [...redTeamResult, ...blueTeamResult];
-    
-    $("#pbRed").innerHTML = redTeamResult.join("<br>");
-    $("#pbBlue").innerHTML = blueTeamResult.join("<br>");
-    $("#pinballResultArea").style.display = "block";
-  }
-
-  draw();
-}
-
-function applyPinballResult() {
-  if(!window.__tempPinballResult || window.__tempPinballResult.length !== 8) return;
-  
-  createTab("civil");
-  const st = window.__state;
-  st.players = [...window.__tempPinballResult];
-  st.totals = Object.fromEntries(window.__tempPinballResult.map(n=>[n,0]));
-  st.history = [];
-  save(st);
-
-  $("#pinballModal").classList.add("hidden");
-  showApp();
-  render();
-  
-  alert("🎉 새로운 [내전 점수판] 탭이 생성되고 8명의 팀원이 자동 등록되었습니다!");
-}
-
-function bind() {
-  const click = (sel, fn) => { const el = $(sel); if(el) el.onclick = fn; };
-
-  click("#btnOccMode", () => createTab("occ"));
-  click("#btnCivilMode", () => createTab("civil"));
-
-  click("#btnLandingSettings", () => { if(checkAdminAuth()) openSettingsModal(); });
-  click("#btnLandingPinball", () => { if(checkAdminAuth()) openPinballModal(); });
-  
-  click("#themeToggle", () => {
-    const cur = document.documentElement.getAttribute("data-theme") || "dark";
-    setTheme(cur === "dark" ? "light" : "dark");
-  });
-
-  click("#savePlayers", registerPlayers);
-  click("#editPlayers", editPlayers);
-  click("#addRound", addRound);
-  click("#clearInputs", clearScoreInputs);
-  click("#undoRound", undoRound);
-  click("#resetAll", resetAll);
-  click("#settle", settle);
-  click("#exportData", exportData);
-  click("#importData", importData);
-  
-  const fileInp = $("#importFile");
-  if(fileInp) {
-    fileInp.addEventListener("change", (e) => {
-      const f = e.target.files?.[0];
-      if(!f) return;
-      e.target.value = "";
-      handleImportFile(f);
-    });
-  }
-
-  click("#openTermsBtn", (e) => { e.preventDefault(); $("#termsModal").classList.remove("hidden"); });
-  click("#closeTermsBtn", () => $("#termsModal").classList.add("hidden"));
-
-  click("#closeResult", () => $("#resultModal").classList.add("hidden"));
-  click("#btnExportImage", exportReceiptImage);
-  click("#btnCopyText", copyReceiptText);
-  click("#closeProfile", () => $("#profileModal").classList.add("hidden"));
-
-  click("#openSettings", openSettingsModal);
-  click("#closeSettingsBtn", () => $("#settingsModal").classList.add("hidden"));
-  click("#saveSettingsBtn", saveSettingsAction);
-
-  click("#runPinballBtn", runPinballAction);
-  
-  click("#speedPinballAnim", () => {
-    pinballSpeed = pinballSpeed === 1 ? 2 : (pinballSpeed === 2 ? 3 : 1);
-    const btn = $("#speedPinballAnim");
-    if(btn) btn.textContent = `⏩ ${pinballSpeed}배속`;
-  });
-  
-  click("#skipPinballAnim", () => { pinballSkip = true; });
-
-  click("#closePinballBtn1", () => { if(pinballAnimId) cancelAnimationFrame(pinballAnimId); $("#pinballModal").classList.add("hidden"); });
-  click("#closePinballBtn2", () => { $("#pinballModal").classList.add("hidden"); });
-  click("#applyPinballBtn", applyPinballResult);
-  click("#copyPinballBtn", copyPinballResult);
-  
-  const mapSel = document.getElementById("mapSelect");
-  const rMapSel = document.getElementById("randomMapSelect");
-  
-  if(mapSel) {
-    mapSel.onchange = function(e) {
-      if(e.target.value === "랜덤") {
-        if(rMapSel) rMapSel.classList.remove("hidden");
-      } else {
-        if(rMapSel) {
-          rMapSel.classList.add("hidden");
-          rMapSel.value = "";
-        }
-      }
-      if(window.updateAddBtnState) window.updateAddBtnState();
-    };
-  }
-  
-  if(rMapSel) {
-    rMapSel.onchange = function() {
-      if(window.updateAddBtnState) window.updateAddBtnState();
-    };
-  }
-}
-
-window.onload = function() {
+function loadCustomSettings() {
   try {
-    initTheme();
-    bind();
-    initTabs();
-  } catch(e) {
-    const lv = document.getElementById("landingView");
-    if(lv) lv.classList.remove("hidden");
-  }
-};
+    const saved = JSON.parse(localStorage.getItem(CUSTOM_SETTINGS_KEY));
+    SETTINGS.goalPoints = saved?.goalPoints || SETTINGS.goalPoints;
+    SETTINGS.retaPoints = saved?.retaPoints || SETTINGS.retaPoints;
+    SETTINGS.xPoints = saved?.xPoints ?? SETTINGS.xPoints;
+  } catch {}
+}
+
+function openSettingsModal() {
+  $("#setTbody").innerHTML = Object.keys(SETTINGS.goalPoints).map((rank) => `
+    <tr>
+      <td class="set-rank">${rank}등</td>
+      <td><input type="number" id="setG_${rank}" value="${SETTINGS.goalPoints[rank]}" class="set-inp" /></td>
+      <td><input type="number" id="setR_${rank}" value="${SETTINGS.retaPoints[rank]}" class="set-inp" /></td>
+    </tr>`).join("");
+  $("#setXPoints").value = SETTINGS.xPoints;
+  show("#settingsModal");
+}
+
+function saveSettings() {
+  const custom = { goalPoints: {}, retaPoints: {}, xPoints: safeInt($("#setXPoints").value) };
+  Object.keys(SETTINGS.goalPoints).forEach((rank) => {
+    custom.goalPoints[rank] = safeInt($(`#setG_${rank}`).value);
+    custom.retaPoints[rank] = safeInt($(`#setR_${rank}`).value);
+  });
+
+  localStorage.setItem(CUSTOM_SETTINGS_KEY, JSON.stringify(custom));
+  Object.assign(SETTINGS, custom);
+  if (state?.history.length) recalculateHistory();
+
+  alert("설정이 저장되었으며, 기존 기록이 새 점수에 맞게 재계산되었습니다.");
+  hide("#settingsModal");
+}
+
+function fillMapOptions() {
+  const addOptions = (selector, maps) =>
+    $(selector).append(...maps.map((map) => new Option(map, map)));
+
+  addOptions("#mapSelect", [RANDOM_MAP, ...NORMAL_MAPS, ...SELECT_ONLY_MAPS]);
+  addOptions("#randomMapSelect", NORMAL_MAPS);
+}
+
+function bindEvents() {
+  const clickHandlers = {
+    "#btnOccMode": () => createTab("occ"),
+    "#btnCivilMode": () => createTab("civil"),
+    "#btnLandingSettings": () => { if (checkAdminAuth()) openSettingsModal(); },
+    "#btnLandingPinball": () => { if (checkAdminAuth()) openPinballModal(); },
+
+    "#savePlayers": registerPlayers,
+    "#editPlayers": editPlayers,
+    "#addRound": addRound,
+    "#clearInputs": clearScoreInputs,
+    "#undoRound": undoRound,
+    "#resetAll": resetAll,
+    "#settle": settle,
+    "#exportData": exportData,
+    "#importData": () => $("#importFile").click(),
+    "#themeToggle": toggleTheme,
+
+    "#openTermsBtn": (e) => { e.preventDefault(); show("#termsModal"); },
+    "#closeTermsBtn": () => hide("#termsModal"),
+    "#btnExportImage": exportReceiptImage,
+    "#btnCopyText": copyReceiptText,
+    "#closeResult": () => hide("#resultModal"),
+    "#closeProfile": () => hide("#profileModal"),
+    "#saveSettingsBtn": saveSettings,
+    "#closeSettingsBtn": () => hide("#settingsModal"),
+
+    "#runPinballBtn": runPinball,
+    "#speedPinballAnim": cyclePinballSpeed,
+    "#skipPinballAnim": finishPinball,
+    "#applyPinballBtn": applyPinballResult,
+    "#copyPinballBtn": copyPinballResult,
+    "#closePinballBtn1": () => hide("#pinballModal"),
+    "#closePinballBtn2": () => hide("#pinballModal"),
+  };
+  Object.entries(clickHandlers).forEach(([selector, handler]) => {
+    $(selector).onclick = handler;
+  });
+
+  $("#importFile").onchange = onImportFileChange;
+  $("#mapSelect").onchange = onMapChange;
+  $("#randomMapSelect").onchange = updateAddButton;
+
+  $("#board").onclick = (e) => {
+    const link = e.target.closest("[data-player]");
+    if (link) showPlayerProfile(link.dataset.player);
+  };
+  $("#gameLog").onclick = (e) => {
+    const button = e.target.closest("[data-round]");
+    if (button) deleteRound(Number(button.dataset.round));
+  };
+  $("#profileContent").onclick = (e) => {
+    const button = e.target.closest("[data-copy-player]");
+    if (button) copyPlayerProfile(button.dataset.copyPlayer);
+  };
+}
+
+document.addEventListener("DOMContentLoaded", () => {
+  setTheme(localStorage.getItem(THEME_KEY));
+  loadCustomSettings();
+  fillMapOptions();
+  bindEvents();
+  initTabs();
+});
