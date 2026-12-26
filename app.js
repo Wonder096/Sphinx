@@ -825,7 +825,7 @@ function copyReceiptText() {
 
 async function exportReceiptImage() {
   $(".result-scroll").scrollTop = 0;
-  const canvas = await html2canvas($("#receiptArea"), { backgroundColor: "#11141d", scale: 2 });
+  const canvas = await html2canvas($("#receiptArea"), { backgroundColor: "#ffffff", scale: 2 });
   downloadFile(canvas.toDataURL("image/png"), `HallOfGlory_Result_${Date.now()}.png`);
 }
 
