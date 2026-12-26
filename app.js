@@ -31,6 +31,21 @@ function nowText() {
   return `${date} ${time}`;
 }
 
+const isDarkTheme = () => document.documentElement.dataset.theme === "dark";
+
+function renderThemeToggle() {
+  const isDark = isDarkTheme();
+  $("#themeToggle").setAttribute("aria-checked", isDark);
+  $("#themeToggle .theme-state").textContent = isDark ? "ON" : "OFF";
+}
+
+function toggleTheme() {
+  const theme = isDarkTheme() ? "light" : "dark";
+  document.documentElement.dataset.theme = theme;
+  localStorage.setItem(THEME_KEY, theme);
+  renderThemeToggle();
+}
+
 async function copyText(text, successMessage) {
   try {
     await navigator.clipboard.writeText(text);
@@ -825,7 +840,7 @@ function copyReceiptText() {
 
 async function exportReceiptImage() {
   $(".result-scroll").scrollTop = 0;
-  const canvas = await html2canvas($("#receiptArea"), { backgroundColor: "#ffffff", scale: 2 });
+  const canvas = await html2canvas($("#receiptArea"), { backgroundColor: isDarkTheme() ? "#212e59" : "#ffffff", scale: 2 });
   downloadFile(canvas.toDataURL("image/png"), `HallOfGlory_Result_${Date.now()}.png`);
 }
 
@@ -939,6 +954,7 @@ function bindEvents() {
   const clickHandlers = {
     "#btnOccMode": () => createTab("occ"),
     "#btnCivilMode": () => createTab("civil"),
+    "#themeToggle": toggleTheme,
     "#landingPrev": () => goToLandingPage(landingPage - 1),
     "#landingNext": () => goToLandingPage(landingPage + 1),
     "#btnLandingSettings": () => { if (checkAdminAuth()) openSettingsModal(); },
@@ -996,6 +1012,7 @@ function bindEvents() {
 document.addEventListener("DOMContentLoaded", () => {
   loadCustomSettings();
   bindEvents();
+  renderThemeToggle();
   $("#btnCivilMode").classList.toggle("hidden", !CIVIL_ENABLED);
   $("#btnLandingPinball").classList.toggle("hidden", !CIVIL_ENABLED);
   document.addEventListener("touchstart", () => {}, { passive: true });
