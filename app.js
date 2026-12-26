@@ -55,18 +55,6 @@ function downloadFile(href, filename) {
   link.remove();
 }
 
-function setTheme(theme) {
-  const next = theme === "light" ? "light" : "dark";
-  document.documentElement.setAttribute("data-theme", next);
-  localStorage.setItem(THEME_KEY, next);
-  $("#themeToggle").textContent = `다크모드: ${next === "dark" ? "ON" : "OFF"}`;
-}
-
-function toggleTheme() {
-  const current = document.documentElement.getAttribute("data-theme");
-  setTheme(current === "light" ? "dark" : "light");
-}
-
 function parseToken(token) {
   const text = token.toLowerCase().replace(/\s+/g, "");
   if (!text) throw new Error("입력이 비어 있어요");
@@ -135,7 +123,7 @@ function recalculateHistory() {
 const getMode = () => MODES[state.mode];
 
 function createState(mode, players = Array(MODES[mode].rosterSize).fill("")) {
-  return { mode, players, totals: {}, history: [] };
+  return { mode, players, totals: {}, history: [], mapGroup: DEFAULT_MAP_GROUP };
 }
 
 function normalizeState(data, mode) {
@@ -145,6 +133,7 @@ function normalizeState(data, mode) {
   }
   if (data?.totals && typeof data.totals === "object") result.totals = data.totals;
   if (Array.isArray(data?.history)) result.history = data.history;
+  if (MAP_GROUPS[data?.mapGroup]) result.mapGroup = data.mapGroup;
   return result;
 }
 
@@ -173,11 +162,13 @@ function showLanding() {
   renderLandingTabs();
   show("#landingView");
   hide("#mainAppView");
+  document.body.classList.remove("in-app");
 }
 
 function showApp() {
   hide("#landingView");
   show("#mainAppView");
+  document.body.classList.add("in-app");
 }
 
 function initTabs() {
@@ -324,6 +315,43 @@ function getSelectedMap() {
   return randomMap && `${RANDOM_MAP} - ${randomMap}`;
 }
 
+function selectMapGroup(group) {
+  if (group === state.mapGroup) return;
+  state.mapGroup = group;
+  saveState();
+  renderMapPicker();
+}
+
+function fillMapSelect(selector, maps) {
+  const select = $(selector);
+  const selected = select.value;
+  select.replaceChildren(select.options[0], ...maps.map((map) => new Option(map, map)));
+  select.value = maps.includes(selected) ? selected : "";
+}
+
+function renderMapPicker() {
+  const { mapGroupSuffix, hasRandomMap } = getMode();
+  const { maps, hasRandomMap: groupHasRandomMap } = MAP_GROUPS[state.mapGroup];
+  const canUseRandom = hasRandomMap && groupHasRandomMap;
+
+  const buttons = Object.entries(MAP_GROUPS).map(([group, { label }]) => {
+    const isActive = group === state.mapGroup;
+    const button = createElement(
+      "button",
+      `map-group-btn map-group-${group} ${isActive ? "active" : ""}`,
+      label + mapGroupSuffix
+    );
+    button.setAttribute("aria-pressed", isActive);
+    button.onclick = () => selectMapGroup(group);
+    return button;
+  });
+  $("#mapGroups").replaceChildren(...buttons);
+
+  fillMapSelect("#mapSelect", canUseRandom ? [RANDOM_MAP, ...maps] : maps);
+  fillMapSelect("#randomMapSelect", canUseRandom ? maps : []);
+  onMapChange();
+}
+
 function onMapChange() {
   const isRandom = $("#mapSelect").value === RANDOM_MAP;
   $("#randomMapSelect").classList.toggle("hidden", !isRandom);
@@ -421,6 +449,7 @@ function render() {
   syncTotals();
   $("#board").innerHTML = buildKpiHTML() + buildRankingHTML();
   $("#gameLog").innerHTML = buildLogHTML();
+  renderMapPicker();
   renderStatus();
   updateAddButton();
 }
@@ -434,7 +463,7 @@ function renderStatus() {
     ? `${SETTINGS.totalGames}판 완료했어요 🎉`
     : `진행: ${state.history.length}판 · 남은 판 ${getRemainingGames()}판`;
 
-  $$("#scoreInputs input, #clearInputs, #mapSelect, #randomMapSelect").forEach((el) => {
+  $$("#scoreInputs input, #clearInputs, #mapGroups button, #mapSelect, #randomMapSelect").forEach((el) => {
     el.disabled = finished;
   });
 
@@ -776,7 +805,6 @@ function exportData() {
     app: "Hall of Glory",
     tabName,
     savedAt,
-    theme: localStorage.getItem(THEME_KEY) || "dark",
     state,
     settlePhoto: localStorage.getItem(PHOTO_KEY) || "",
   };
@@ -815,7 +843,6 @@ function importPack(pack) {
   if (typeof pack.settlePhoto === "string") localStorage.setItem(PHOTO_KEY, pack.settlePhoto);
   else localStorage.removeItem(PHOTO_KEY);
 
-  setTheme(pack.theme);
   state = normalizeState(data, state.mode);
   saveState();
   render();
@@ -866,14 +893,6 @@ function saveSettings() {
   hide("#settingsModal");
 }
 
-function fillMapOptions() {
-  const addOptions = (selector, maps) =>
-    $(selector).append(...maps.map((map) => new Option(map, map)));
-
-  addOptions("#mapSelect", [RANDOM_MAP, ...NORMAL_MAPS, ...SELECT_ONLY_MAPS]);
-  addOptions("#randomMapSelect", NORMAL_MAPS);
-}
-
 function bindEvents() {
   const clickHandlers = {
     "#btnOccMode": () => createTab("occ"),
@@ -890,7 +909,6 @@ function bindEvents() {
     "#settle": settle,
     "#exportData": exportData,
     "#importData": () => $("#importFile").click(),
-    "#themeToggle": toggleTheme,
 
     "#openTermsBtn": (e) => { e.preventDefault(); show("#termsModal"); },
     "#closeTermsBtn": () => hide("#termsModal"),
@@ -932,9 +950,8 @@ function bindEvents() {
 }
 
 document.addEventListener("DOMContentLoaded", () => {
-  setTheme(localStorage.getItem(THEME_KEY));
   loadCustomSettings();
-  fillMapOptions();
   bindEvents();
+  document.addEventListener("touchstart", () => {}, { passive: true });
   initTabs();
 });
