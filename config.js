@@ -13,6 +13,8 @@ const SETTINGS = {
 
 const TEAM_SIZE = 4;
 
+const CIVIL_ENABLED = false;
+
 const LANDING_TABS_PER_PAGE = 4;
 
 const MODES = {
@@ -75,5 +77,5 @@ const DEFAULT_MAP_GROUP = "beginner";
 
 const MAP_GROUPS = {
   beginner: { label: "초심", maps: BEGINNER_MAPS, hasRandomMap: true },
-  hardcore: { label: "하드코어", maps: HARDCORE_MAPS, hasRandomMap: false },
+  hardcore: { label: "지혜", maps: HARDCORE_MAPS, hasRandomMap: false },
 };
